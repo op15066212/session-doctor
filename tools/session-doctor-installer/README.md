@@ -27,6 +27,6 @@ node tools/session-doctor-installer/build-installer.mjs --layout
 
 `bin/lib/` 整体从本仓复制，包含 `session-fix.mjs` 与 `signature-policy.mjs`，没有指向私有目录的转发。主进程仅调整一处相对导入路径；失败即拒绝打包。
 
-打包后逐字节比较构建目录中的核心源与仓库源。`bin/check-installer.mjs` 另从最终安装包抽出应用载荷，再比较版本和核心源，不把“复制成功”等同于“安装包正确”。后端用同源静态文件，保留 `asar: false`；构建依赖和开发测试库不进入应用。
+打包后逐字节比较构建目录中的核心源与仓库源。`bin/check-installer.mjs` 从最终安装包解出完整载荷，再用包内 Electron 启动包内后端，在临时会话上执行清签名并核对备份与最新正文。检查进程 pid，拒绝把旧服务的响应算作新包通过。真实会话不参与测试。后端使用同源静态文件，保留 `asar: false`。
 
 打包依赖将 `minimatch` 固定到 `11.0.1`，避开 GHSA-g3hv-75wg-m249 的受影响版本。变更后须运行 `npm --prefix tools/session-doctor-installer audit` 并构建一次。

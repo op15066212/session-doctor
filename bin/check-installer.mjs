@@ -29,7 +29,7 @@ try {
   const archive = path.join(temp, "$PLUGINSDIR/app-64.7z");
   assert(fs.existsSync(archive), "NSIS application archive missing");
   const payload = path.join(temp, "payload");
-  run(["x", "-y", archive, "resources/app/*", "-r", "-o" + payload]);
+  run(["x", "-y", archive, "-o" + payload]);
   const app = path.join(payload, "resources/app");
   const actualVersion = JSON.parse(fs.readFileSync(path.join(app, "package.json"), "utf8")).version;
   const files = ["bin/lib/session-fix.mjs", "bin/lib/signature-policy.mjs", "bin/session-doctor.mjs"];
@@ -37,5 +37,6 @@ try {
   const actual = Object.fromEntries(files.map(f => [f, fs.readFileSync(path.join(app, f), "utf8")]));
   assert(equalPayload(version, actualVersion, expected, actual), "Final installer does not match current source/version");
   assert(!fs.existsSync(path.join(app, "node_modules/fast-check")), "Development dependency leaked into desktop payload");
+  console.log(execFileSync(process.execPath, [path.join(root, "bin/check-installed-app.mjs"), "--app", app, "--electron", path.join(payload, "会话医生.exe")], { encoding: "utf8", timeout: 30000 }).trim());
   console.log("PASS final NSIS payload: version " + version + ", 3 canonical source files exact, no test dependencies");
 } finally { fs.rmSync(temp, { recursive: true, force: true }); }
