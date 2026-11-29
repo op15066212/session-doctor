@@ -49,7 +49,7 @@ if (typeof findAnomalies !== "function" || !KIND) { console.error("判定源缺 
 const OLD = { keepTurns: 1 };
 
 const user = (id, parentId, text) => ({ type: "message", id, parentId, message: { role: "user", content: text } });
-const asst = (id, parentId, content) => ({ type: "message", id, parentId, message: { role: "assistant", content } });
+const asst = (id, parentId, content) => ({ type: "message", id, parentId, message: { role: "assistant", api: "openai-completions", provider: "test", model: "qwen", content } });
 
 function kindsOf(entries, opts) {
   return findAnomalies(entries, opts).map((a) => a.kind);

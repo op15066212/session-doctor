@@ -30,8 +30,9 @@ node tools/session-doctor-desktop/launch.mjs
 | 修复父链 | parentId 指向不存在的 entry | 只改 parentId，不删正文 |
 | 清理签名 | thinkingSignature | 只删字段，不删 thinking 正文 |
 
-坏行和断链只报告，不进入执行选择。清理 thinkingSignature 需要显式选择，因为不同 provider 的协议要求不同。
+坏行和断链只报告，不进入执行选择。清理 thinkingSignature 需要显式选择，只处理协议及模型明确兼容的 openai-completions 消息；Anthropic、Bedrock、OpenAI Responses 与未知模型保留签名。
 
+清签名会同时处理原消息和相关 context_edit 的替换内容，只移除 thinking 块上的 thinkingSignature。隐藏消息仍隐藏，最新正文不回退。纯签名步骤独立检查正文及元数据，后续折叠使用清理后的内容，避免把签名写回来。在线插件追加改写，离线医生备份后重写，两者不共用写盘方式。
 写盘前在 `.session-backups/<时间戳>/` 创建备份，只保留最近 10 份，并且只清理本工具创建的备份目录。
 
 ## 扫描边界
@@ -75,4 +76,4 @@ node bin/check-fix-source.mjs
 node tools/session-doctor-installer/build-installer.mjs
 ```
 
-退出码 `0` 表示无红项，`1` 表示检查失败，`2` 表示环境缺失。总闸通过 glob 发现 `bin/check-*.mjs`。完整安装包需要 7-Zip 与 Electron runtime，产物为桌面上的 `会话医生-安装.exe`；打包排除备份、临时文件和日志。
+退出码 `0` 表示无红项，`1` 表示检查失败，`2` 表示环境缺失。总闸通过 glob 发现 `bin/check-*.mjs`。打包使用 electron-builder 的 NSIS 安装器和本地 Electron runtime，构建依赖安装方法见 [安装包文档](tools/session-doctor-installer/README.md)。产物为桌面的 `会话医生-安装.exe`，支持卸载；旧安装包先备份。安装包没有代码签名证书，Windows 可能提示未知发布者。

@@ -1,55 +1,32 @@
-# 会话医生 · 安装包
+# 会话医生安装包
 
-把会话医生打成 Windows 上的一个 `exe`，双击装到任意目录，装完是普通桌面程序。
-产物放桌面上：`会话医生-安装.exe`。
+使用 [electron-builder](https://github.com/electron-userland/electron-builder)（MIT）生成 Windows NSIS 安装包。安装时可选择目录，创建桌面与开始菜单快捷方式，并提供卸载程序。不再自行拼接 7-Zip 自解压文件。
 
-## 重打
+## 构建
+
+在 session-doctor 仓库根目录运行：
 
 ```bash
-cd ~/.pi/agent
-node tools/session-doctor-installer/build-installer.mjs            # 完整打包
-node tools/session-doctor-installer/build-installer.mjs --layout   # 只生成布局，不打 7z
+npm --prefix tools/session-doctor-installer ci
+npm run build
+node tools/session-doctor-installer/build-installer.mjs --layout
 ```
 
-需要：7-Zip（默认 `C:\Program Files\7-Zip\7z.exe`，可用 `SEVENZIP` 覆盖）、
-一份 Electron 运行时（自动从三个位置找，可用 `SESSION_DOCTOR_ELECTRON_DIST` 指向它的 dist 目录）。
+构建依赖只装在打包目录，不进入桌面应用运行时。版本读取根目录 `package.json`，不会在构建器再写一份版本。
 
-## 包是怎么拼出来的
+需要一份包含 `electron.exe` 和 `version` 的完整 Electron dist。设置 `SESSION_DOCTOR_ELECTRON_DIST` 可指定目录；没有时依次检查本工具 vendor 和本机 PiDeck 开发目录。构建缺环境返回 2，不会冒充成功。
 
-```
-会话医生/
-  electron.exe 等运行时         ← 从本机已有的 Electron 复制（locales 只留 zh-CN / en-US / zh-TW）
-  resources/app/
-    main.mjs                   ← 复制自 ../session-doctor-desktop/main.mjs，只改一行 import
-    bin/session-doctor.mjs     ← 后端（与 CLI 同一份）
-    bin/lib/session-fix.mjs    ← 判定唯一源
-    bin/session-doctor/        ← 前端（index.html + 7 个模块 + css + vendor）
-```
+## 产物与退路
 
-Electron 默认加载 `resources/app`，所以运行 `electron.exe` 就等于运行这个程序。
+- 正式产物：`dist/SessionDoctor-<version>-setup.exe`，同时复制为桌面 `会话医生-安装.exe`。
+- 覆盖前将桌面旧包存入 `~/.pi/agent/backups/session-doctor-installers/`。
+- `app/`、`dist/` 是生成物，不提交 Git；交付只提供安装包。
+- 无代码签名证书，Windows 可能显示未知发布者；不宣称已签名。
 
-**一个真值源**：所有文件从仓库复制，不在这里重写第二份。唯一被改的是 `main.mjs` 的
-`import` 路径（`../../bin/…` → `./bin/…`），改完脚本立刻断言改到了，否则退出 1。
+## 源码与校验
 
-## 为什么不用 electron-builder
+`bin/lib/` 整体从本仓复制，包含 `session-fix.mjs` 与 `signature-policy.mjs`，没有指向私有目录的转发。主进程仅调整一处相对导入路径；失败即拒绝打包。
 
-这台机器上装不上：npm 12 报 `EALLOWREMOTE`，拒绝从 `https://registry.npmmirror.com/ws/-/ws-8.22.2.tgz`
-拉包（某个依赖把 tarball 地址写死了）。7-Zip 的 SFX 是等价物，产物同样是 exe，
-而且不依赖网络、不依赖 node。
+打包后逐字节比较构建目录中的核心源与仓库源。`bin/check-installer.mjs` 另从最终安装包抽出应用载荷，再比较版本和核心源，不把“复制成功”等同于“安装包正确”。后端用同源静态文件，保留 `asar: false`；构建依赖和开发测试库不进入应用。
 
-代价：SFX 是不带卸载项的绿色安装（解压即用），没有「控制面板里卸载」。
-要卸载就删掉那个目录。
-
-## 验过什么
-
-| 项 | 怎么验 | 结果 |
-| --- | --- | --- |
-| 布局能独立跑 | 从 `app/` 里 `node bin/session-doctor.mjs --port 7797`，curl ping 与 scan | 返回 `{ok:true}`，扫描 20 个文件 |
-| 安装包能解压 | `7z x stage/app.7z` | 解出 47 个文件、316 MiB |
-| 解压后 electron 真能起 | 目录里跑 `electron.exe .`，杀掉旧服务后 curl `/api/ping` | 返回新 pid 的 `{ok:true}` |
-| 安装包体积 | — | 92 MB（压缩自 316 MB） |
-
-## 装完之后
-
-扫码范围仍是 `~/.pi/agent/sessions`，备份仍写 `~/.pi/agent/.session-backups`——
-与 CLI 版完全同源。换机器、换盘、换用户名都跟着环境走，包内没有写死路径。
+打包依赖将 `minimatch` 固定到 `11.0.1`，避开 GHSA-g3hv-75wg-m249 的受影响版本。变更后须运行 `npm --prefix tools/session-doctor-installer audit` 并构建一次。

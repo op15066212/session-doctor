@@ -244,8 +244,13 @@ export function createDoctorServer() {
 			// 四步的顺序是判过的：接链与清签名都不改行数，折叠也不改行数，删除必须最后。
 			// 反过来先删再接链，chosen 里的下标整体错位，接的就是别的条目。
 			const rl = applyRelink(lines, entries, chosen);
+			const cleanIds = chosen.filter((a) => CLEANABLE.includes(a.kind)).map((a) => entries[a.entry]?.id).filter((id) => typeof id === 'string');
 			const cl = applyClean(rl.lines, entries, chosen);
-			const fold = applyFold(cl.lines, entries, chosen, DEFAULTS);
+			if (cl.cleaned) {
+				const cleanCheck = verify(measure(rl.lines), measure(cl.lines), { usersMerged: 0, asstRemoved: 0, editsRevoked: 0, thinkRemoved: 0, signatureOnly: true, cleanIds, cleaned: cl.cleaned });
+				if (!cleanCheck.ok) { json(200, { ok: false, reason: "清签名改变了其他内容，已拒绝写盘", checks: cleanCheck.checks }); return; }
+			}
+			const fold = applyFold(cl.lines, cl.lines.map(l => { try { return JSON.parse(l); } catch { return null; } }), chosen, DEFAULTS);
 			// 折叠改过内容，重新解析一遍给删除那一步用（行数与顺序都没变，下标仍然对齐）。
 			const foldedEntries = fold.lines.map((l) => { try { return JSON.parse(l); } catch { return null; } });
 			// 按勾选执行，**不重新判断异常**：界面里人勾了 3 条却删了 50 条是不可接受的。
@@ -258,7 +263,6 @@ export function createDoctorServer() {
 			// 不传的话 verify 会按「一条都不许少」判，任何 dup 清理都被拒 —— 2026-11-26 实测。
 			// cleanIds 必传：清签名要逐条核对「选中且仍存活的那些不再带签名」。
 			// 不传的话 verify 只按数量判，遇到「条目同时被判为孤立思考、整条被删」就会误红。
-			const cleanIds = chosen.filter((a) => CLEANABLE.includes(a.kind)).map((a) => entries[a.entry]?.id).filter((id) => typeof id === 'string');
 			const v = verify(before, after, { relinked: rl.relinked, cleaned: cl.cleaned, cleanIds, usersMerged: rm.usersMerged, asstRemoved: rm.asstRemoved, editsRevoked: rm.editsRevoked, thinkRemoved: rm.thinkRemoved, foldsImages: true, maxImages: DEFAULTS.maxImages });
 			if (!v.ok) {
 				json(200, { ok: false, reason: "结构判据不通过，已拒绝写盘", checks: v.checks });

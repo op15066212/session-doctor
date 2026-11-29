@@ -12,3 +12,5 @@ node_modules/
 *~
 *.rej
 *.log
+/tools/session-doctor-installer/dist/
+.doc-bridge/

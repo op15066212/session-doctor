@@ -18,6 +18,7 @@ import { createReadStream, writeFileSync, copyFileSync, mkdirSync, statSync, rea
 import { createHash } from "node:crypto";
 import { dirname, basename, join } from "node:path";
 import readline from "node:readline";
+import { canCleanSignature, hasThinkingSignature, stripThinkingSignatures } from "./signature-policy.mjs";
 
 export const KIND = {
   BAD_LINE: "bad-line",
@@ -413,23 +414,19 @@ export function judgeEntries(entries, o, idx) {
     });
   }
 
-  // 思考签名：与体量无关，只要带就报（对 openai-completions 是纯冗余字节）。
-  for (let i = 0; i < entries.length; i += 1) {
-    const c = entries[i]?.message?.content;
-    if (!Array.isArray(c)) continue;
-    for (let k = 0; k < c.length; k += 1) {
-      const b = c[k];
-      if (!b || b.type !== "thinking") continue;
-      const sig = b.thinkingSignature;
-      if (typeof sig !== "string" || !sig) continue;
-      out.push({
-        entry: i, block: k, kind: KIND.THINKING_SIGNATURE, bytes: bytesOf(sig),
-        why: "思考块的 API 签名（Anthropic 协议才需要；openai-completions 忽略）",
-        preview: sig.slice(0, 24) + (sig.length > 24 ? "…" : "") + " · " + bytesOf(sig) + "B",
-      });
-    }
+  // Offer only known-compatible signatures. Also inspect the latest replacement layer.
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i];
+    if (!canCleanSignature(e?.message)) continue;
+    const edit = entries[lastEditIdx.get(e.id)];
+    const arrays = [e.message.content, edit?.replacement?.content].filter(Array.isArray);
+    const sigs = arrays.flat().filter(b => b?.type === "thinking" && typeof b.thinkingSignature === "string");
+    if (!sigs.length) continue;
+    out.push({ entry: i, block: 0, kind: KIND.THINKING_SIGNATURE,
+      bytes: sigs.reduce((n, b) => n + bytesOf(b.thinkingSignature), 0),
+      why: "兼容协议的思考签名：清原消息与替换层，正文及隐藏状态不变",
+      preview: sigs.length + " 个签名字段" });
   }
-
   // 链上图片超上限：只数当前链（请求只发链上的内容）。
   // 为什么这条不能归进「省空间」那一组：它不是体量问题，是「这个会话根本发不出去」。
   // 上游对单次请求的图片张数有硬上限（实测 20 张），超了每轮都 400；
@@ -485,13 +482,16 @@ export function measure(lines) {
   // 用途：verify 判「清理之后，每个存活 target 的生效内容一字未变」——
   // 这是 context_edit 清理的**唯一**正确性判据，比条数对比强。
   const editFp = new Map();
+  const editBodyFp = new Map();
+  const messageBodyFp = new Map();
   for (const line of lines) {
     let e;
     try { e = JSON.parse(line); } catch { bad += 1; continue; }
     if (typeof e.id === "string") { ids.add(e.id); last = e.id; }
     if (typeof e.parentId === "string") parents.push(e.parentId);
-    if (e.type === "context_edit" && typeof e.targetId === "string") { targets.push(e.targetId); editFp.set(e.targetId, fp(e.replacement ?? null)); }
+    if (e.type === "context_edit" && typeof e.targetId === "string") { targets.push(e.targetId); editFp.set(e.targetId, fp(e.replacement ?? null)); editBodyFp.set(e.targetId, fp(e.replacement ? { ...e.replacement, content: stripThinkingSignatures(e.replacement.content) } : null)); if (hasThinkingSignature(e.replacement?.content)) sigIds.add(e.targetId); }
     const m = e.message ?? {};
+    if (e.type === "message" && typeof e.id === "string") messageBodyFp.set(e.id, fp({ ...m, content: stripThinkingSignatures(m.content) }));
     const c = m.content;
     // 折叠图（带 foldedFrom）不算：它已经变成一行文字，不会再进请求。
     const empty = isEmptyContent(c);
@@ -520,6 +520,7 @@ export function measure(lines) {
   }
   return {
     n: lines.length, bad, users, asst, last, ids: ids.size, idSet: ids, adjacentUsers, sig, sigIds, thinkBlocks,
+    messageBodyFp,
     // 链上未折叠的图片张数：判「这次请求会不会被上游 400 挡掉」用的就是它。
     chainImages: (() => {
       const onChain = new Set();
@@ -531,12 +532,12 @@ export function measure(lines) {
     // 悬空的只算**target 存在性**：指向不存在条目的 edit 不生效，删它不改语义。
     dangling: targets.filter((t) => !ids.has(t)).length,
     // 只保留「target 仍存在」的那些 —— 它们的最后一条 edit 是真正生效的内容。
+    lastEditBodyFp: editBodyFp,
     lastEditFp: (() => {
       const m = new Map();
       for (const [t, h] of editFp) if (ids.has(t)) m.set(t, h);
       return m;
     })(),
-    dangling: targets.filter((t) => !ids.has(t)).length,
     unreachable: (() => {
       if (!roots.length) return 0;
       const seen = new Set();
@@ -598,6 +599,7 @@ export function verify(before, after, expect = {}) {
 	//   ① 清掉的数不超过选中数（传了 cleanIds 才有意义）；
 	//   ② 逐条核对：选中且在结果里仍存活的，不得再带签名。
 	// 反例：applyClean 顺手把整个 thinking 块也删了 —— 条数对得上，正文却丢了，由「正文不变」那条兜。
+    ["纯清签名不改消息正文及元数据", !expect.signatureOnly || (expect.cleanIds ?? []).every(id => !after.idSet.has(id) || before.messageBodyFp?.get(id) === after.messageBodyFp?.get(id)), "只允许移除 thinkingSignature"],
 	["清签名不超过选中数",
 		expect.cleanIds === undefined ? (expect.cleaned ?? 0) >= 0 : (expect.cleaned ?? 0) <= expect.cleanIds.length,
 		"清 " + (expect.cleaned ?? 0) + (expect.cleanIds === undefined ? "（未传选中集）" : " / 选中 " + expect.cleanIds.length)],
@@ -644,7 +646,8 @@ export function verify(before, after, expect = {}) {
       const lost = [];
       for (const [t, h] of b) {
         const got = a.get(t);
-        if (got !== h) lost.push(t.slice(0, 8) + (got ? "(改了)" : "(没了)"));
+        const signatureOnly = expect.cleanIds?.includes(t) && a.has(t) && before.lastEditBodyFp?.get(t) === after.lastEditBodyFp?.get(t);
+        if (got !== h && !signatureOnly) lost.push(t.slice(0, 8) + (got ? "(改了)" : "(没了)"));
       }
       const want = expect.editsRevoked ?? 0;
       const ok = lost.length === want;
@@ -701,40 +704,29 @@ export function applyStripBlocks(lines, entries, chosen) {
   return { lines: out, stripped, emptied };
 }
 
-/** 清字段：只删 thinking 块上的 thinkingSignature，thinking 正文与其它字段逐字节不变。
- *  2026-11-26：这些签名对 openai-completions 无作用，纯占体积；对 anthropic 协议是必需的，
- *  所以它单独一类、单独一个勾选框 —— 要清的人自己勾，别混进「删/折」里。 */
+/** Offline signature cleanup: raw messages and every replacement layer, without changing bodies. */
 export function applyClean(lines, entries, chosen) {
-  const picked = chosen.filter((a) => CLEANABLE.includes(a.kind));
-  if (!picked.length) return { lines, cleaned: 0, seen: 0, missing: 0 };
-  const want = new Set();
-  for (const a of picked) {
-    const e = entries[a.entry];
-    if (e && typeof e.id === "string") want.add(e.id);
-  }
-  if (!want.size) return { lines, cleaned: 0, seen: 0, missing: 0 };
-  let cleaned = 0; let seen = 0;
-  const out = [];
-  for (const line of lines) {
-    let e;
-    try { e = JSON.parse(line); } catch { out.push(line); continue; }
-    if (!e || typeof e.id !== "string" || !want.has(e.id) || !Array.isArray(e.message?.content)) { out.push(line); continue; }
-    seen += 1;
-    let hit = false;
-    for (const b of e.message.content) {
-      if (b && b.type === "thinking" && typeof b.thinkingSignature === "string" && b.thinkingSignature) {
-        delete b.thinkingSignature;
-        hit = true;
-      }
-    }
-    if (!hit) { out.push(line); continue; }
-    cleaned += 1;
-    out.push(JSON.stringify(e));
-  }
-  // seen = 选中条目在本次读到的文件里出现了几个；missing = 选中了却找不到的条数。
-  // 2026-11-26 实测：判据只报「清 0」时无法区分「没清」与「选中条目已被别的规则删掉」，
-  // 人只能猜。把这两个数报出来，红的时候原因就在眼前。
-  return { lines: out, cleaned, seen, missing: want.size - seen };
+  const picked = chosen.filter(a => CLEANABLE.includes(a.kind));
+  const want = new Set(picked.map(a => entries[a.entry]?.id).filter(id => typeof id === "string"));
+  const parsed = lines.map(line => { try { return JSON.parse(line); } catch { return null; } });
+  const targets = new Map(parsed.filter(e => e?.type === "message" && e.message?.role === "assistant").map(e => [e.id, e]));
+  const allowed = new Set([...want].filter(id => canCleanSignature(targets.get(id)?.message)));
+  const changedIds = new Set();
+  let replacementsCleaned = 0;
+  const out = parsed.map((e, i) => {
+    const isEdit = e?.type === "context_edit";
+    const id = isEdit ? e.targetId : e?.id;
+    if (!allowed.has(id)) return lines[i];
+    const holder = isEdit ? e.replacement : e?.message;
+    if (!holder || !hasThinkingSignature(holder.content)) return lines[i];
+    holder.content = stripThinkingSignatures(holder.content);
+    changedIds.add(id);
+    if (isEdit) replacementsCleaned++;
+    return JSON.stringify(e);
+  });
+  const seen = [...want].filter(id => targets.has(id)).length;
+  return { lines: out, cleaned: changedIds.size, seen, missing: want.size - seen,
+    protected: want.size - allowed.size, replacementsCleaned };
 }
 
 /** 接链：不删任何字节，只把悬空条目的 parentId 指回「时间上紧邻的前一条」。

@@ -9,7 +9,7 @@ let fail = 0;
 const ok = (name, cond, detail = "") => { console.log((cond ? "OK   " : "FAIL ") + name + (detail ? "  [" + detail + "]" : "")); if (!cond) fail += 1; };
 
 const T = "2026-11-26T01:00:00.000Z";
-const lines = [JSON.stringify({ type: "message", id: "m1", parentId: null, timestamp: T, message: { role: "assistant", content: [{ type: "text", text: "x".repeat(40000) }] } })];
+const lines = [JSON.stringify({ type: "message", id: "m1", parentId: null, timestamp: T, message: { role: "assistant", api: "openai-completions", provider: "test", model: "qwen", content: [{ type: "text", text: "x".repeat(40000) }] } })];
 const entries = lines.map((l) => JSON.parse(l));
 
 // ① 折叠必须报 folded
@@ -17,7 +17,7 @@ const fold = applyFold(lines, entries, [{ entry: 0, block: 0, kind: KIND.BIG_TEX
 ok("applyFold 报 folded", typeof fold.folded === "number" && fold.folded === 1, "folded=" + fold.folded);
 
 // ② 清签名报 cleaned / seen / missing
-const sigLines = [JSON.stringify({ type: "message", id: "m1", parentId: null, timestamp: T, message: { role: "assistant", content: [{ type: "thinking", thinking: "思考", thinkingSignature: "s" }] } })];
+const sigLines = [JSON.stringify({ type: "message", id: "m1", parentId: null, timestamp: T, message: { role: "assistant", api: "openai-completions", provider: "test", model: "qwen", content: [{ type: "thinking", thinking: "思考", thinkingSignature: "s" }] } })];
 const cl = applyClean(sigLines, sigLines.map((l) => JSON.parse(l)), [{ entry: 0, block: 0, kind: KIND.THINKING_SIGNATURE }]);
 ok("applyClean 报 cleaned/seen/missing", cl.cleaned === 1 && cl.seen === 1 && cl.missing === 0, JSON.stringify({ cleaned: cl.cleaned, seen: cl.seen, missing: cl.missing }));
 

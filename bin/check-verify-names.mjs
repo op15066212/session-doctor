@@ -7,7 +7,7 @@
 import { measure, verify } from "./lib/session-fix.mjs";
 
 const T = "2026-11-26T01:00:00.000Z";
-const msg = (id, parentId, content) => JSON.stringify({ type: "message", id, parentId, timestamp: T, message: { role: "assistant", content } });
+const msg = (id, parentId, content) => JSON.stringify({ type: "message", id, parentId, timestamp: T, message: { role: "assistant", api: "openai-completions", provider: "test", model: "qwen", content } });
 const lines = [
   msg("m1", null, [{ type: "thinking", thinking: "思考", thinkingSignature: "sig" }, { type: "text", text: "正文" }]),
   msg("m2", "m1", [{ type: "text", text: "结束" }]),
