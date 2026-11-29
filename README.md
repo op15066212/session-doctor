@@ -56,6 +56,8 @@ node bin/restore-thinking.mjs --write
 
 `bin/lib/session-fix.mjs` 是异常判定和结果计算的唯一实现；仓库自包含。死调用通过 call id 与 result id 两个集合求差，同一消息中只摘除没有结果的调用。`bin/check-fix-source.mjs` 检查安装包使用实体实现，而非转发路径。
 
+扫描通过 Node 流逐行读取 JSONL；只保留最近有界数量的会话文件。大异常列表使用仓内 vendored 的 Preact、htm 与 `@tanstack/virtual-core` 虚拟化，只渲染可视行，避免把整份列表挂入 DOM。第三方版本与 MIT 许可证见 `bin/session-doctor/vendor/NOTICE.md`。安装器采用 electron-builder 的 NSIS 目标；只在构建时使用该依赖，不把它带入运行载荷。
+
 覆盖判据在候选集 `n≤4` 上使用莫比乌斯反演。先指名偏序格为布尔格、μ(S)=(-1)^|S|，再从“至少被哪些检查覆盖”的累积量恢复“恰由哪些检查覆盖”的逐项贡献；这就是布尔格上的莫比乌斯反演，也就是容斥。候选集以外不作覆盖结论。
 
 依赖类型理论要求规则包含命题、证明项、反例和消去；直觉主义要求用可运行命令与具体坏样本作证。此处的命令入口如下：
