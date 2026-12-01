@@ -78,6 +78,24 @@ const CASES = [
     expect: KIND.BROKEN_LINK
   },
   {
+    name: "repairable-compaction：旧索引唯一指向父链 → 可修",
+    entries: [user("u1", null, "hi"), { type: "compaction", id: "c1", parentId: "u1", firstKeptEntryId: "missing", firstKeptEntryIndex: 0 }],
+    opts: {},
+    expect: KIND.REPAIRABLE_COMPACTION
+  },
+  {
+    name: "broken-compaction 反例：负索引不得猜修复点 → 只报告",
+    entries: [user("u1", null, "hi"), { type: "compaction", id: "c1", parentId: "u1", firstKeptEntryId: "missing", firstKeptEntryIndex: -1 }],
+    opts: {},
+    expect: KIND.BROKEN_COMPACTION
+  },
+  {
+    name: "compaction 反例：自身起点表示 retain-none → 合法",
+    entries: [{ type: "compaction", id: "c1", parentId: null, firstKeptEntryId: "c1" }],
+    opts: {},
+    forbid: KIND.BROKEN_COMPACTION
+  },
+  {
     name: "broken-link 反例：parentId 指回真有的条目 → 不许报",
     entries: [user("u1", null, "hi"), asst("a1", "u1", [{ type: "text", text: "ok" }])],
     opts: {},
@@ -424,7 +442,7 @@ const CASES = [
 //
 // 它先拦住的不是故意删除，是我自己的手滑：加块级样本时我插错位置、
 // 多一个收尾大括号、漏一个 name，三次都是这条断言或语法检查先报出来的。
-const EXPECTED = 38;
+const EXPECTED = 41;
 if (CASES.length !== EXPECTED) {
   console.log("FAIL  样本条数 " + CASES.length + "，期望 " + EXPECTED + "（有人删、合并或插错了样本）");
   bad += 1;

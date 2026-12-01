@@ -28,6 +28,8 @@ export const KINDS = {
 	"big-thinking":        { label: "长思考",   action: "fold",   tone: "fold", why: "老轮次的长思考" },
 	"big-toolcall":        { label: "长参数",   action: "fold",   tone: "fold", why: "老轮次的超长工具参数" },
 	"broken-link":         { label: "断链",     action: "relink", tone: "rel",  why: "父指针指向的条目不在文件里：接回时间上紧邻的前一条，一个字节不删" },
+	"broken-compaction":   { label: "压缩起点断链", action: "info",   tone: "info", why: "firstKeptEntryId 不在 compaction 父链；缺少可靠来源时只报告" },
+	"repairable-compaction": { label: "压缩起点可修", action: "relink", tone: "rel", why: "旧版 firstKeptEntryIndex 唯一指向父链条目，可安全恢复保留起点" },
 	"thinking-signature":  { label: "思考签名", action: "clean",  tone: "clean", why: "思考块的 API 签名（openai-completions 忽略；anthropic 必需，别清错协议）" },
 	"bad-line":            { label: "坏行",     action: "info",   tone: "info", why: "这一行不是合法 JSON" },
 	// 上下文改写账本：某插件给每条 assistant 追加一条「同一消息的复制，只有 thinking 被截短」。

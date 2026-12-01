@@ -38,6 +38,10 @@ export const KIND = {
   // 前端只渲染断点之后的 9 轮 —— 前面 4000 多条 entry 还在文件里，却看不见。
   // 修法是接链（改 parentId），一个字节也不删。
   BROKEN_LINK: "broken-link",
+  // Compaction 的 firstKeptEntryId 是投影器恢复旧上下文的保留起点；它不是 parentId。
+  // 独立诊断，避免普通断链修复按时间邻近项误接。
+  BROKEN_COMPACTION: "broken-compaction",
+  REPAIRABLE_COMPACTION: "repairable-compaction",
   // 思考块上的 API 签名（Anthropic 协议要求回传，OpenAI 兼容协议完全忽略）。
   // 2026-11-26 实测：单条几十到几百字节，累积到几 MB，对 openai-completions 无任何作用。
   // 反例：anthropic provider 的会话清掉签名，下一轮请求会被上游 400 拒 —— 所以只清字段，不删块。
@@ -66,7 +70,7 @@ export const STRIPPABLE = [KIND.UNRESOLVED_TOOLCALL];
 /** 折叠类：块内内容缩成「头 + 尾 + 标记」，块本身保留（结构不变）。 */
 export const FOLDABLE = [KIND.DUP_IMAGE, KIND.IMAGE_OVERFLOW, KIND.BIG_TEXT, KIND.BIG_THINKING, KIND.BIG_TOOLCALL];
 /** 接链类：不删字节，只改 parentId，把悬空的条目接回它在时间上的前一条。 */
-export const RELINKABLE = [KIND.BROKEN_LINK];
+export const RELINKABLE = [KIND.BROKEN_LINK, KIND.REPAIRABLE_COMPACTION];
 /** 清字段类：块留下，只删其中的一个字段（thinking 正文一字不动）。 */
 export const CLEANABLE = [KIND.THINKING_SIGNATURE];
 
@@ -414,6 +418,37 @@ export function judgeEntries(entries, o, idx) {
     });
   }
 
+  // Pi allows a retain-none compaction to reference itself; otherwise the ID must be on its parent chain.
+  for (let i = 0; i < entries.length; i += 1) {
+    const e = entries[i];
+    if (e?.type !== "compaction") continue;
+    let cur = typeof e.parentId === "string" ? e.parentId : null;
+    let valid = e.firstKeptEntryId === e.id;
+    const seen = new Set();
+    while (!valid && cur && !seen.has(cur)) {
+      if (cur === e.firstKeptEntryId) { valid = true; break; }
+      seen.add(cur);
+      cur = entryById.get(cur)?.parentId ?? null;
+    }
+    if (valid) continue;
+    const legacyIndex = e.firstKeptEntryIndex;
+    const legacy = Number.isInteger(legacyIndex) && legacyIndex >= 0 && legacyIndex < entries.length ? entries[legacyIndex] : null;
+    let legacyValid = false;
+    if (legacy && legacy.type !== "session" && typeof legacy.id === "string") {
+      cur = typeof e.parentId === "string" ? e.parentId : null;
+      const path = new Set();
+      while (cur && !path.has(cur)) {
+        if (cur === legacy.id) { legacyValid = true; break; }
+        path.add(cur);
+        cur = entryById.get(cur)?.parentId ?? null;
+      }
+    }
+    out.push({ entry: i, block: null, kind: legacyValid ? KIND.REPAIRABLE_COMPACTION : KIND.BROKEN_COMPACTION, bytes: 0,
+      repairCandidateId: legacyValid ? legacy.id : null,
+      why: "compaction.firstKeptEntryId 不在该压缩点的父链上；Pi 投影会漏掉保留上下文",
+      preview: "firstKeptEntryId " + String(e.firstKeptEntryId ?? "<missing>").slice(0, 8) + (legacyValid ? "；旧索引可唯一定位" : "；无可验证修复来源") });
+  }
+
   // Offer only known-compatible signatures. Also inspect the latest replacement layer.
   for (let i = 0; i < entries.length; i++) {
     const e = entries[i];
@@ -735,6 +770,7 @@ export function applyClean(lines, entries, chosen) {
  *  2026-11-26 的真实案例：b328427f 从未落盘，c8124b80 悬空；接回 22c856c8 后分支长 523 → 5703。 */
 export function applyRelink(lines, entries, chosen) {
   const picked = chosen.filter((a) => RELINKABLE.includes(a.kind));
+  const compactionCandidates = new Map(picked.filter((a) => a.kind === KIND.REPAIRABLE_COMPACTION && typeof a.repairCandidateId === "string").map((a) => [entries[a.entry]?.id, a.repairCandidateId]));
   if (!picked.length) return { lines, relinked: 0, skipped: 0 };
   const byIndex = new Map(entries.map((e, i) => [i, e]));
   const ids = new Set();
@@ -742,11 +778,14 @@ export function applyRelink(lines, entries, chosen) {
   const parentOf = new Map();
   for (const e of entries) if (e?.id) parentOf.set(e.id, typeof e.parentId === "string" ? e.parentId : null);
   const order = [];
-  for (let i = 0; i < entries.length; i += 1) {
-    const e = entries[i];
-    if (e && typeof e.id === "string" && typeof e.timestamp === "string") order.push({ e, i });
+  const hasBrokenLinks = picked.some((a) => a.kind === KIND.BROKEN_LINK);
+  if (hasBrokenLinks) {
+    for (let i = 0; i < entries.length; i += 1) {
+      const e = entries[i];
+      if (e && typeof e.id === "string" && typeof e.timestamp === "string") order.push({ e, i });
+    }
+    order.sort((a, b) => (a.e.timestamp < b.e.timestamp ? -1 : a.e.timestamp > b.e.timestamp ? 1 : a.i - b.i));
   }
-  order.sort((a, b) => (a.e.timestamp < b.e.timestamp ? -1 : a.e.timestamp > b.e.timestamp ? 1 : a.i - b.i));
   const posOf = new Map(order.map((x, k) => [x.e.id, k]));
 
   const isSelfOrAncestor = (candId, nodeId) => {
@@ -770,6 +809,24 @@ export function applyRelink(lines, entries, chosen) {
     let e;
     try { e = JSON.parse(line); } catch { out.push(line); continue; }
     if (!e || typeof e.id !== "string" || !want.has(e.id)) { out.push(line); continue; }
+    if (e.type === "compaction") {
+      const candidate = compactionCandidates.get(e.id);
+      let cur = typeof e.parentId === "string" ? e.parentId : null;
+      const seen = new Set();
+      let onParentChain = false;
+      let chainSteps = 0;
+      while (cur && !seen.has(cur) && chainSteps < entries.length) {
+        if (cur === candidate) { onParentChain = true; break; }
+        seen.add(cur);
+        cur = parentOf.get(cur) ?? null;
+        chainSteps += 1;
+      }
+      if (!candidate || !onParentChain || !ids.has(candidate)) { skipped += 1; out.push(line); continue; }
+      e.firstKeptEntryId = candidate;
+      relinked += 1;
+      out.push(JSON.stringify(e));
+      continue;
+    }
     const p = e.parentId;
     if (typeof p !== "string" || !p || ids.has(p)) { out.push(line); continue; }
     const k = posOf.get(e.id);
