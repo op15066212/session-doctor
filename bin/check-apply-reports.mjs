@@ -3,7 +3,7 @@
 // 事故（2026-11-26）：折了 20 张超限图片、链上 40 → 20，返回里没有 folded 字段，
 // 界面上那行写「完成 … 无变化」—— 那是关于一次真实改动的假话。
 // 判的是「返回对象的键」而不是某次具体输出：漏字段与「这次没折」在输出上长得一样。
-import { applyFold, applyClean, applyRelink, applyChosen, KIND, DEFAULTS, CLEANABLE, RELINKABLE } from "./lib/session-fix.mjs";
+import { applyFold, applyClean, applyRelink, applyChosen, measure, verify, KIND, DEFAULTS, CLEANABLE, RELINKABLE } from "./lib/session-fix.mjs";
 
 let fail = 0;
 const ok = (name, cond, detail = "") => { console.log((cond ? "OK   " : "FAIL ") + name + (detail ? "  [" + detail + "]" : "")); if (!cond) fail += 1; };
@@ -43,6 +43,12 @@ const repairOk = applyRelink(repairLines, repairEntries, [{ entry: 1, block: nul
 ok("可信候选可修复 compaction 指针", repairOk.relinked === 1 && JSON.parse(repairOk.lines[1]).firstKeptEntryId === "parent");
 const repairBad = applyRelink(repairLines, repairEntries, [{ entry: 1, block: null, kind: KIND.REPAIRABLE_COMPACTION, repairCandidateId: "missing" }]);
 ok("不在父链的候选拒绝修改并计数", repairBad.skipped === 1 && repairBad.relinked === 0 && repairBad.lines[1] === repairLines[1]);
+const verifyBefore = measure(repairLines);
+const verifyAfter = measure(repairOk.lines);
+const verifyArgs = { relinked: repairOk.relinked, compactionRelinkIds: repairOk.compactionRelinkIds };
+ok("compaction 修复通过结构 verifier", verify(verifyBefore, verifyAfter, verifyArgs).ok);
+const unchangedCompaction = verify(verifyBefore, verifyBefore, { relinked: 1, compactionRelinkIds: ["compact"] });
+ok("compaction 指针未改变时 verifier 拒绝", !unchangedCompaction.ok);
 
 // ④ 删除报 removed / thinkRemoved（thinkRemoved 进了判据，漏传会让合法删除被判红）
 const rm = applyChosen([], [], []);

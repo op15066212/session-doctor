@@ -513,6 +513,7 @@ export function measure(lines) {
   const childIds = new Map();
   const roots = [];
   const ids = new Set(); const parents = []; const targets = [];
+  const compactionFirstKept = new Map();
   // 每个 target 最后一条 context_edit 的指纹（后写覆盖 = 天然「最后一条」）。
   // 用途：verify 判「清理之后，每个存活 target 的生效内容一字未变」——
   // 这是 context_edit 清理的**唯一**正确性判据，比条数对比强。
@@ -545,6 +546,7 @@ export function measure(lines) {
       prevUser = null;
     }
     if (typeof e.id === "string") {
+      if (e.type === "compaction") compactionFirstKept.set(e.id, e.firstKeptEntryId);
       const p = typeof e.parentId === "string" ? e.parentId : null;
       if (p === null) roots.push(e.id);
       else {
@@ -564,6 +566,8 @@ export function measure(lines) {
       return liveImages.filter((id) => onChain.has(id)).length;
     })(),
     orphan: parents.filter((p) => !ids.has(p)).length,
+    compactionFirstKept,
+    compactionOrphan: [...compactionFirstKept.values()].filter(id => typeof id === "string" && !ids.has(id)).length,
     // 悬空的只算**target 存在性**：指向不存在条目的 edit 不生效，删它不改语义。
     dangling: targets.filter((t) => !ids.has(t)).length,
     // 只保留「target 仍存在」的那些 —— 它们的最后一条 edit 是真正生效的内容。
@@ -647,8 +651,9 @@ export function verify(before, after, expect = {}) {
     // 曾写「由 unreachable 判据兜」：KIND.UNREACHABLE 那个异常类从未实现，2026-11-27 已删。
     // 注释指向一个不存在的东西，比没有注释更坏——读的人会以为已有保护。
     ["悬空减少量 == 接链数 + 删掉的悬空条目数",
-      before.orphan - after.orphan === (expect.relinked ?? 0) + (expect.orphansDropped ?? 0),
-      before.orphan + " → " + after.orphan + "，接链 " + (expect.relinked ?? 0) + " + 删悬空 " + (expect.orphansDropped ?? 0)],
+      before.orphan - after.orphan === (expect.relinked ?? 0) - (expect.compactionRelinkIds ?? []).length + (expect.orphansDropped ?? 0),
+      before.orphan + " → " + after.orphan + "，parent 接链 " + ((expect.relinked ?? 0) - (expect.compactionRelinkIds ?? []).length) + " + compaction " + (expect.compactionRelinkIds ?? []).length + " + 删悬空 " + (expect.orphansDropped ?? 0)],
+    ["接链后 compaction 指针有效", (expect.compactionRelinkIds ?? []).every(id => before.compactionFirstKept.has(id) && after.compactionFirstKept.has(id) && before.compactionFirstKept.get(id) !== after.compactionFirstKept.get(id) && after.idSet.has(after.compactionFirstKept.get(id))), (expect.compactionRelinkIds ?? []).length + " 个 compaction"],
     ["悬空 context_edit 不新增", after.dangling <= before.dangling, before.dangling + " → " + after.dangling],
     // 链尾判据只挡「原链尾还在、却不再是最后一条」——那说明行序被打乱，或东西被插到它后面。
     // 原链尾被删掉时链尾必然前移（删的就是最后一条），那不是损坏：user / assistant 条数已另判。
@@ -802,8 +807,8 @@ export function applyRelink(lines, entries, chosen) {
     const e = byIndex.get(a.entry);
     if (e && typeof e.id === "string") want.add(e.id);
   }
-
   let relinked = 0; let skipped = 0;
+  const compactionRelinkIds = [];
   const out = [];
   for (const line of lines) {
     let e;
@@ -823,6 +828,7 @@ export function applyRelink(lines, entries, chosen) {
       }
       if (!candidate || !onParentChain || !ids.has(candidate)) { skipped += 1; out.push(line); continue; }
       e.firstKeptEntryId = candidate;
+      compactionRelinkIds.push(e.id);
       relinked += 1;
       out.push(JSON.stringify(e));
       continue;
@@ -844,7 +850,7 @@ export function applyRelink(lines, entries, chosen) {
     relinked += 1;
     out.push(JSON.stringify(e));
   }
-  return { lines: out, relinked, skipped };
+  return { lines: out, relinked, skipped, compactionRelinkIds };
 }
 
 export function applyRemoval(lines, entries, chosen) {
