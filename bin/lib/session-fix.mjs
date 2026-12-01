@@ -14,7 +14,7 @@
  *   dup-image     图片：同一会话内 data 完全相同，第 2 份起不产生任何新信息
  *   big-text / big-thinking / big-toolcall  老轮次里的大块：留头尾，中间标「已折叠」
  */
-import { createReadStream, writeFileSync, copyFileSync, mkdirSync, statSync, readdirSync, rmSync } from "node:fs";
+import { createReadStream, writeFileSync, copyFileSync, statSync, readdirSync, rmSync, mkdirSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { dirname, basename, join } from "node:path";
 import readline from "node:readline";
@@ -70,7 +70,7 @@ export const STRIPPABLE = [KIND.UNRESOLVED_TOOLCALL];
 /** 折叠类：块内内容缩成「头 + 尾 + 标记」，块本身保留（结构不变）。 */
 export const FOLDABLE = [KIND.DUP_IMAGE, KIND.IMAGE_OVERFLOW, KIND.BIG_TEXT, KIND.BIG_THINKING, KIND.BIG_TOOLCALL];
 /** 接链类：不删字节，只改 parentId，把悬空的条目接回它在时间上的前一条。 */
-export const RELINKABLE = [KIND.BROKEN_LINK, KIND.REPAIRABLE_COMPACTION];
+export const RELINKABLE = [KIND.BROKEN_LINK, KIND.REPAIRABLE_COMPACTION, KIND.BROKEN_COMPACTION];
 /** 清字段类：块留下，只删其中的一个字段（thinking 正文一字不动）。 */
 export const CLEANABLE = [KIND.THINKING_SIGNATURE];
 
@@ -775,7 +775,7 @@ export function applyClean(lines, entries, chosen) {
  *  2026-11-26 的真实案例：b328427f 从未落盘，c8124b80 悬空；接回 22c856c8 后分支长 523 → 5703。 */
 export function applyRelink(lines, entries, chosen) {
   const picked = chosen.filter((a) => RELINKABLE.includes(a.kind));
-  const compactionCandidates = new Map(picked.filter((a) => a.kind === KIND.REPAIRABLE_COMPACTION && typeof a.repairCandidateId === "string").map((a) => [entries[a.entry]?.id, a.repairCandidateId]));
+  const compactionCandidates = new Map(picked.filter((a) => (a.kind === KIND.REPAIRABLE_COMPACTION || a.kind === KIND.BROKEN_COMPACTION) && typeof a.repairCandidateId === "string").map((a) => [entries[a.entry]?.id, a.repairCandidateId]));
   if (!picked.length) return { lines, relinked: 0, skipped: 0 };
   const byIndex = new Map(entries.map((e, i) => [i, e]));
   const ids = new Set();
@@ -809,6 +809,7 @@ export function applyRelink(lines, entries, chosen) {
   }
   let relinked = 0; let skipped = 0;
   const compactionRelinkIds = [];
+  const skipReasons = [];
   const out = [];
   for (const line of lines) {
     let e;
@@ -826,7 +827,12 @@ export function applyRelink(lines, entries, chosen) {
         cur = parentOf.get(cur) ?? null;
         chainSteps += 1;
       }
-      if (!candidate || !onParentChain || !ids.has(candidate)) { skipped += 1; out.push(line); continue; }
+      if (!candidate || !onParentChain || !ids.has(candidate)) {
+        skipped += 1;
+        skipReasons.push({ entry: entries.findIndex((x) => x?.id === e.id), kind: e.type === "compaction" ? KIND.BROKEN_COMPACTION : KIND.BROKEN_LINK, reason: "没有可验证的 firstKeptEntryId 来源，未猜测接链" });
+        out.push(line);
+        continue;
+      }
       e.firstKeptEntryId = candidate;
       compactionRelinkIds.push(e.id);
       relinked += 1;
@@ -845,12 +851,17 @@ export function applyRelink(lines, entries, chosen) {
         next = cand; break;
       }
     }
-    if (!next) { skipped += 1; out.push(line); continue; }
+    if (!next) {
+      skipped += 1;
+      skipReasons.push({ entry: entries.findIndex((x) => x?.id === e.id), kind: KIND.BROKEN_LINK, reason: "没有安全的时间前序父条目，未猜测接链" });
+      out.push(line);
+      continue;
+    }
     e.parentId = next;
     relinked += 1;
     out.push(JSON.stringify(e));
   }
-  return { lines: out, relinked, skipped, compactionRelinkIds };
+  return { lines: out, relinked, skipped, compactionRelinkIds, skipReasons };
 }
 
 export function applyRemoval(lines, entries, chosen) {
@@ -1110,7 +1121,7 @@ export function pruneAll(lines, entries, opts = {}, maxRounds = 5) {
  * 唯一会连带发生的是两件**结构必需**的事：级联删死引用（在 applyRemoval 内）、
  * 合并相邻 user（API 要求交替）。两件都会如实报数。
  */
-export function applyChosen(lines, entries, chosen, opts = {}) {
+export function applyChosen(lines, entries, chosen) {
   const parse = (ls) => ls.map((l) => { try { return JSON.parse(l); } catch { return null; } });
   let cur = lines;
   let ce = entries;
@@ -1276,7 +1287,7 @@ const dirSize = (dir) => {
 /** 写盘：先复制原件到备份目录（逐字节），再覆盖。返回备份路径。 */
 export function writeWithBackup(file, lines, backupDir) {
   const bytes = lines.join("\n") + "\n";
-  const dst = mkdirSync(backupDir, { recursive: true }) ?? backupDir;
+  mkdirSync(backupDir, { recursive: true });
   const bk = join(backupDir, basename(file));
   copyFileSync(file, bk);
   if (statSync(bk).size !== statSync(file).size) throw new Error("备份大小与原件不符：" + bk);

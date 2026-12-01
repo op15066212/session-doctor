@@ -3,7 +3,7 @@
 // 事故（2026-11-26）：折了 20 张超限图片、链上 40 → 20，返回里没有 folded 字段，
 // 界面上那行写「完成 … 无变化」—— 那是关于一次真实改动的假话。
 // 判的是「返回对象的键」而不是某次具体输出：漏字段与「这次没折」在输出上长得一样。
-import { applyFold, applyClean, applyRelink, applyChosen, measure, verify, KIND, DEFAULTS, CLEANABLE, RELINKABLE } from "./lib/session-fix.mjs";
+import { applyFold, applyClean, applyRelink, applyChosen, measure, verify, KIND, DEFAULTS } from "./lib/session-fix.mjs";
 
 let fail = 0;
 const ok = (name, cond, detail = "") => { console.log((cond ? "OK   " : "FAIL ") + name + (detail ? "  [" + detail + "]" : "")); if (!cond) fail += 1; };
@@ -24,14 +24,13 @@ ok("applyClean 报 cleaned/seen/missing", cl.cleaned === 1 && cl.seen === 1 && c
 // ③ 接链报 relinked / skipped
 const broken = [JSON.stringify({ type: "message", id: "m1", parentId: "gone", timestamp: T, message: { role: "user", content: [{ type: "text", text: "x" }] } })];
 const rl = applyRelink(broken, broken.map((l) => JSON.parse(l)), [{ entry: 0, block: null, kind: KIND.BROKEN_LINK }]);
-ok("applyRelink 报 relinked/skipped", typeof rl.relinked === "number" && typeof rl.skipped === "number", JSON.stringify({ relinked: rl.relinked, skipped: rl.skipped }));
+ok("applyRelink 报 relinked/skipped 和原因", typeof rl.relinked === "number" && typeof rl.skipped === "number" && rl.skipReasons?.length === 1 && rl.skipReasons[0].reason.includes("未猜测"), JSON.stringify({ relinked: rl.relinked, skipped: rl.skipped, reasons: rl.skipReasons }));
 
 const ui = (await import("node:fs")).readFileSync(new URL("./session-doctor/app.js", import.meta.url), "utf8");
 const components = (await import("node:fs")).readFileSync(new URL("./session-doctor/components.js", import.meta.url), "utf8");
-ok("执行日志区分接链成功和跳过", ui.includes("接链成功 ") && ui.includes("接链跳过 ") && ui.includes("无安全父链候选，未修改"));
-ok("全选计数只统计可执行动作", components.includes("const allCount = acts.reduce") && components.includes("const allPicked = acts.reduce"));
-
-ok("负样本：只报告异常不计入全选", !components.includes("const allCount = groups.reduce") && components.includes("const allCount = acts.reduce"));
+ok("执行日志区分接链成功、跳过和逐项原因", ui.includes("接链成功 ") && ui.includes("接链跳过 ") && ui.includes("relinkSkipReasons") && ui.includes("x.reason"));
+ok("全选计数包含全部异常", components.includes("const allCount = anomalies.reduce") && components.includes("const allPicked = anomalies.reduce"));
+ok("负样本：只报告断链仍可全选", components.includes("const anomalies = visibleAnomalies(state)") && components.includes("onToggleAll()"));
 
 ok("候选 ID 从勾选请求透传到服务端", (await import("node:fs")).readFileSync(new URL("./session-doctor/store.js", import.meta.url), "utf8").includes("repairCandidateId") && (await import("node:fs")).readFileSync(new URL("./session-doctor.mjs", import.meta.url), "utf8").includes("repairCandidateId"));
 const repairLines = [

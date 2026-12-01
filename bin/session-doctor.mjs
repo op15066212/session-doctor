@@ -265,7 +265,12 @@ export function createDoctorServer() {
 			// 不传的话 verify 只按数量判，遇到「条目同时被判为孤立思考、整条被删」就会误红。
 			const v = verify(before, after, { relinked: rl.relinked, compactionRelinkIds: rl.compactionRelinkIds, cleaned: cl.cleaned, cleanIds, usersMerged: rm.usersMerged, asstRemoved: rm.asstRemoved, editsRevoked: rm.editsRevoked, thinkRemoved: rm.thinkRemoved, foldsImages: true, maxImages: DEFAULTS.maxImages });
 			if (!v.ok) {
-				json(200, { ok: false, reason: "结构判据不通过，已拒绝写盘", checks: v.checks });
+				json(200, { ok: false, reason: "结构判据不通过，已拒绝写盘", checks: v.checks, relinkSkipped: rl.skipped, relinkSkipReasons: rl.skipReasons });
+				return;
+			}
+			const changed = rl.relinked > 0 || cl.cleaned > 0 || fold.folded > 0 || rm.removed > 0 || rm.stripped > 0 || rm.rewired > 0 || rm.usersMerged > 0 || rm.asstRemoved > 0 || rm.cascadedEdits > 0 || rm.editsRevoked > 0 || rm.thinkRemoved > 0;
+			if (!changed) {
+				json(200, { ok: false, reason: rl.skipped ? "选中的断链没有可验证修复来源，未写盘" : "选中的异常没有可执行修复，未写盘", relinkSkipped: rl.skipped, relinkSkipReasons: rl.skipReasons, checks: v.checks });
 				return;
 			}
 			const stamp = new Date().toISOString().replace(/[:.]/g, "-");
@@ -275,7 +280,7 @@ export function createDoctorServer() {
 			let pruned = null;
 			try { pruned = pruneBackups(BACKUP_ROOT, { keepRecent: 10, keepDays: 7 }); } catch { pruned = null; }
 			json(200, {
-				ok: true, removed: rm.removed, stripped: rm.stripped, rewired: rm.rewired, relinked: rl.relinked, relinkSkipped: rl.skipped, cleaned: cl.cleaned,
+				ok: true, partial: rl.skipped > 0, removed: rm.removed, stripped: rm.stripped, rewired: rm.rewired, relinked: rl.relinked, relinkSkipped: rl.skipped, relinkSkipReasons: rl.skipReasons, cleaned: cl.cleaned,
 				cleanSeen: cl.seen, cleanMissing: cl.missing,
 				// folded 必报：折了 20 张图而返回里没有这个数，日志就会写「无变化」——
 				// 那是关于一次真实改动的假话（2026-11-26 实测：折完 40→20 张，日志显示无变化）。

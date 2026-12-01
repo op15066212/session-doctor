@@ -224,10 +224,18 @@ export function toggleActions(acts) {
 	setState({ picks: next });
 }
 
-/** 全选 / 全不选（当前视图）。 */
+/** 全选 / 全不选（当前视图，包含所有异常类型，含只报告项）。 */
 export function toggleAll() {
-	const all = Object.values(ACTIONS).flatMap((x) => x.acts);
-	toggleActions(all);
+	const want = [];
+	for (const [f, fi] of scopeOf()) for (const a of f.anomalies || []) want.push([fi, a]);
+	if (!want.length) return;
+	const all = want.every(([fi, a]) => state.picks.has(pickKey(fi, a)));
+	const next = new Set(state.picks);
+	for (const [fi, a] of want) {
+		const key = pickKey(fi, a);
+		if (all) next.delete(key); else next.add(key);
+	}
+	setState({ picks: next });
 }
 
 /** 勾选/取消某一类（当前视图作用域）。已经是全选就整类取消，否则整类勾上。 */

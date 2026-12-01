@@ -168,9 +168,10 @@ export function Toolbar({ state, onToggleAll, onToggleActions, onToggleKind, onA
 	const scopeTitle = one && f ? "只勾选这个文件（" + shortName(f.name, 22) + "）" : "勾选所有文件";
 	const groups = kindGroups(state);
 	const acts = actionGroups(state);
-	// 全选计数与执行共用可执行动作集合；只报告项单独显示在类型清单中。
-	const allCount = acts.reduce((n, a) => n + a.count, 0);
-	const allPicked = acts.reduce((n, a) => n + a.picked, 0);
+	// 全选数量与明细共用当前作用域，包含只报告异常。
+	const anomalies = visibleAnomalies(state);
+	const allCount = anomalies.reduce((n, a) => n + (a.aggregate ? a.count : 1), 0);
+	const allPicked = anomalies.reduce((n, a) => n + (state.picks.has(pickKey(a.fileIdx, a)) ? (a.aggregate ? a.count : 1) : 0), 0);
 	const allFull = allCount > 0 && allPicked >= allCount;
 	// 全部选择项都是复选框：全选 / 按动作 / 按类。执行仍是按钮（那是动作，不是选择）。
 	// 面板是 grid-template-rows: auto 1fr，所以这两行必须包在同一个 .toolbars 里占一行。

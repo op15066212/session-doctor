@@ -42,7 +42,7 @@ try {
   const sourceFiles = ["bin/session-doctor.mjs", "bin/lib/session-fix.mjs", "bin/lib/signature-policy.mjs"];
   for (const f of sourceFiles) assert(fs.readFileSync(path.join(root, f)).equals(fs.readFileSync(path.join(app, f))), "Installed source mismatch " + f);
   const reply = await fetch(base + "/api/apply", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: file, entries: [{ kind: "thinking-signature", entry: 1 }] }) });
-  const result = await reply.json(); assert.equal(reply.status, 200); assert.equal(result.ok, true, JSON.stringify(result)); assert.equal(result.cleaned, 1);
+  const result = await reply.json(); assert.equal(reply.status, 200, JSON.stringify(result)); assert.equal(result.ok, true, JSON.stringify(result)); assert.equal(result.cleaned, 1);
   const after = fs.readFileSync(file, "utf8").trim().split("\n").map(JSON.parse);
   assert.equal(after[2].replacement.content[1].text, "edited answer");
   assert(!JSON.stringify(after).includes('"thinkingSignature"'));
