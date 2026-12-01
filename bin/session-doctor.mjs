@@ -237,7 +237,7 @@ export function createDoctorServer() {
 				? findAnomalies(entries).filter((a) => aggKinds.has(a.kind))
 				: [];
 			const chosen = [...expanded, ...entriesIn.filter((a) => !a.aggregate)]
-				.map((a) => ({ entry: a.entry, block: a.block, kind: a.kind }));
+				.map((a) => ({ entry: a.entry, block: a.block, kind: a.kind, ...(typeof a.repairCandidateId === "string" ? { repairCandidateId: a.repairCandidateId } : {}) }));
 			// 顺序：先折后删。两者都用**原始下标**，所以先做不改变行数的那一步。
 			// 反过来（先删再折）会让折叠用到的 entry 下标整体错位——删掉第 5 行之后，
 			// 原来的第 9 行变成第 8 行，而 chosen 里记的还是 9，折的就成了别的块。

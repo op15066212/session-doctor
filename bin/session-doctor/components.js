@@ -168,10 +168,9 @@ export function Toolbar({ state, onToggleAll, onToggleActions, onToggleKind, onA
 	const scopeTitle = one && f ? "只勾选这个文件（" + shortName(f.name, 22) + "）" : "勾选所有文件";
 	const groups = kindGroups(state);
 	const acts = actionGroups(state);
-	// 全选的三态：全部勾上才算「已全选」。数字用明细条数（聚合项算它代表的条数），
-	// 否则屏幕上写「全选 645」而实际两万多条 —— 关于不可逆动作的数字必须是真数。
-	const allCount = groups.reduce((n, g) => n + g.count, 0);
-	const allPicked = groups.reduce((n, g) => n + g.picked, 0);
+	// 全选计数与执行共用可执行动作集合；只报告项单独显示在类型清单中。
+	const allCount = acts.reduce((n, a) => n + a.count, 0);
+	const allPicked = acts.reduce((n, a) => n + a.picked, 0);
 	const allFull = allCount > 0 && allPicked >= allCount;
 	// 全部选择项都是复选框：全选 / 按动作 / 按类。执行仍是按钮（那是动作，不是选择）。
 	// 面板是 grid-template-rows: auto 1fr，所以这两行必须包在同一个 .toolbars 里占一行。

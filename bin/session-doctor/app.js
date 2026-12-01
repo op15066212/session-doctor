@@ -181,8 +181,11 @@ async function doApply() {	if (applying) return;
 				if (r.usersMerged) bits.push("并 user " + r.usersMerged);
 				if (r.folded) bits.push("折 " + r.folded);
 				if (r.cascadedEdits) bits.push("级联 " + r.cascadedEdits);
-				lines.push('<span class="ok">✓ 完成</span>  ' + g.name.slice(0, 30) +
-					"  " + g.sizeMB + " → " + r.sizeMB + " MB   " + (bits.join(" · ") || "无变化") + "   备份 " + r.backup);
+				if (r.relinked) bits.push("接链成功 " + r.relinked);
+				if (r.relinkSkipped) bits.push("接链跳过 " + r.relinkSkipped + "（无安全父链候选，未修改）");
+				const outcome = bits.length ? bits.join(" · ") : (r.relinkSkipped ? "接链未修复" : "无变化");
+				lines.push('<span class="ok">✓ 执行完成</span>  ' + g.name.slice(0, 30) +
+					"  " + g.sizeMB + " → " + r.sizeMB + " MB   " + outcome + "   备份 " + r.backup);
 			} else {
 				failed += 1;
 			const red = (r.checks || []).filter((c) => !c[1]).map((c) => c[0] + ":" + c[2]).join("   ");

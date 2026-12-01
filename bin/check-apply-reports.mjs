@@ -26,6 +26,24 @@ const broken = [JSON.stringify({ type: "message", id: "m1", parentId: "gone", ti
 const rl = applyRelink(broken, broken.map((l) => JSON.parse(l)), [{ entry: 0, block: null, kind: KIND.BROKEN_LINK }]);
 ok("applyRelink 报 relinked/skipped", typeof rl.relinked === "number" && typeof rl.skipped === "number", JSON.stringify({ relinked: rl.relinked, skipped: rl.skipped }));
 
+const ui = (await import("node:fs")).readFileSync(new URL("./session-doctor/app.js", import.meta.url), "utf8");
+const components = (await import("node:fs")).readFileSync(new URL("./session-doctor/components.js", import.meta.url), "utf8");
+ok("执行日志区分接链成功和跳过", ui.includes("接链成功 ") && ui.includes("接链跳过 ") && ui.includes("无安全父链候选，未修改"));
+ok("全选计数只统计可执行动作", components.includes("const allCount = acts.reduce") && components.includes("const allPicked = acts.reduce"));
+
+ok("负样本：只报告异常不计入全选", !components.includes("const allCount = groups.reduce") && components.includes("const allCount = acts.reduce"));
+
+ok("候选 ID 从勾选请求透传到服务端", (await import("node:fs")).readFileSync(new URL("./session-doctor/store.js", import.meta.url), "utf8").includes("repairCandidateId") && (await import("node:fs")).readFileSync(new URL("./session-doctor.mjs", import.meta.url), "utf8").includes("repairCandidateId"));
+const repairLines = [
+  JSON.stringify({ type: "message", id: "parent", parentId: null, timestamp: "2026-11-26T00:00:00.000Z", message: { role: "user", content: [] } }),
+  JSON.stringify({ type: "compaction", id: "compact", parentId: "parent", firstKeptEntryIndex: 0, timestamp: T, summary: "summary" }),
+];
+const repairEntries = repairLines.map((line) => JSON.parse(line));
+const repairOk = applyRelink(repairLines, repairEntries, [{ entry: 1, block: null, kind: KIND.REPAIRABLE_COMPACTION, repairCandidateId: "parent" }]);
+ok("可信候选可修复 compaction 指针", repairOk.relinked === 1 && JSON.parse(repairOk.lines[1]).firstKeptEntryId === "parent");
+const repairBad = applyRelink(repairLines, repairEntries, [{ entry: 1, block: null, kind: KIND.REPAIRABLE_COMPACTION, repairCandidateId: "missing" }]);
+ok("不在父链的候选拒绝修改并计数", repairBad.skipped === 1 && repairBad.relinked === 0 && repairBad.lines[1] === repairLines[1]);
+
 // ④ 删除报 removed / thinkRemoved（thinkRemoved 进了判据，漏传会让合法删除被判红）
 const rm = applyChosen([], [], []);
 ok("applyChosen 空跑也报全套字段", ["removed", "stripped", "rewired", "asstRemoved", "usersMerged", "cascadedEdits", "editsRevoked", "thinkRemoved"].every((k) => typeof rm[k] === "number"), Object.keys(rm).join(","));

@@ -259,7 +259,7 @@ export function groupPicks(s = state) {
 			// 界面**不传**上万条下标 —— 那既超请求体上限，又把判定复制到界面上（判定只能一处）。
 			entries: hit.map((a) => (a.aggregate
 				? { entry: -1, block: null, kind: a.kind, aggregate: true }
-				: { entry: a.entry, block: a.block, kind: a.kind })),
+				: { entry: a.entry, block: a.block, kind: a.kind, ...(typeof a.repairCandidateId === "string" ? { repairCandidateId: a.repairCandidateId } : {}) })),
 			// 计数：聚合项算它代表的**真实条数**，不是 1。
 			// 否则确认框写「将删 1 条」而实际删 12 万条 —— 那是假话，而且是关于不可逆动作的假话。
 			rem: hit.filter((a) => actionOf(a.kind) === "remove").reduce((n, a) => n + (a.aggregate ? a.count : 1), 0),
