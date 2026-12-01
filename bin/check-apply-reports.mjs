@@ -62,6 +62,17 @@ const forced = applyRemoval(protectedLines, protectedRows, [{ entry: 1, block: n
 const forcedRows = forced.lines.map((line) => JSON.parse(line));
 ok("旧界面删除选择也不能删 compaction 保留链", forcedRows.some((e) => e.id === "zero-bridge"));
 
+const protectedSystem = [
+  { type: "message", id: "system-kept", parentId: null, message: { role: "system", content: [{ type: "text", text: "same prompt" }] } },
+  { type: "message", id: "system-later", parentId: null, message: { role: "system", content: [{ type: "text", text: "same prompt" }] } },
+  { type: "compaction", id: "compact-system", parentId: null, firstKeptEntryId: "system-kept" },
+];
+const protectedSystemLines = protectedSystem.map((e) => JSON.stringify(e));
+const systemAnomalies = findAnomalies(protectedSystem, {});
+ok("firstKept 保留的重复 system 不报告为可删", !systemAnomalies.some((a) => a.kind === KIND.DUP_SYSTEM && protectedSystem[a.entry]?.id === "system-kept"));
+const staleSystemRemoval = applyRemoval(protectedSystemLines, protectedSystem, [{ entry: 0, block: null, kind: KIND.DUP_SYSTEM }]);
+ok("旧客户端重复 system 删除请求保留 compaction 起点", staleSystemRemoval.lines.some((line) => JSON.parse(line).id === "system-kept"));
+
 // ④ 删除报 removed / thinkRemoved（thinkRemoved 进了判据，漏传会让合法删除被判红）
 const rm = applyChosen([], [], []);
 ok("applyChosen 空跑也报全套字段", ["removed", "stripped", "rewired", "asstRemoved", "usersMerged", "cascadedEdits", "editsRevoked", "thinkRemoved"].every((k) => typeof rm[k] === "number"), Object.keys(rm).join(","));

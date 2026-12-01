@@ -281,8 +281,8 @@ export function judgeEntries(entries, o, idx) {
       out.push({ entry: i, block: null, kind: KIND.ZERO_TOKEN, bytes: 0, why: "空 content 且 0 token：失败的模型调用留下的空壳" });
       continue;
     }
-    if (e.type === "message" && m.role === "system" && lastSystem.get(fp(m.sections ?? m.content ?? null)) !== i) {
-      out.push({ entry: i, block: null, kind: KIND.DUP_SYSTEM, bytes: 0, why: "与后面某条 system 快照内容完全相同（只保留最后一份）" });
+    if (e.type === "message" && m.role === "system" && lastSystem.get(fp(m.sections ?? m.content ?? null)) !== i && !compactionProtectedIds.has(e.id)) {
+      out.push({ entry: i, block: null, kind: KIND.DUP_SYSTEM, bytes: 0, why: "与后面某条 system 快照内容完全相同，且不在 compaction 保留链上（只保留最后一份）" });
       continue;
     }
 
