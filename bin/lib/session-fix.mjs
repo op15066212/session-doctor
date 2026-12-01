@@ -170,6 +170,7 @@ export function buildIndexes(entries, o) {
   const entryById = new Map();
   for (const e of entries) if (e && typeof e.id === "string") { ids.add(e.id); entryById.set(e.id, e); }
 
+
   // 每个 target 的**最后一条** context_edit 下标。context_edit 是 append-only 覆盖：
   // 读的时候取最后一条，前面的每条都被后来者顶掉，永远不进上下文。
   const lastEditIdx = new Map();
@@ -177,7 +178,21 @@ export function buildIndexes(entries, o) {
     const e = entries[i];
     if (e?.type === "context_edit" && typeof e.targetId === "string") lastEditIdx.set(e.targetId, i);
   }
-
+  const compactionProtectedIds = new Set();
+  for (const e of entries) {
+    if (e?.type !== "compaction" || typeof e.firstKeptEntryId !== "string" || e.firstKeptEntryId === e.id) continue;
+    let cur = e.parentId;
+    const seen = new Set();
+    while (typeof cur === "string" && !seen.has(cur)) {
+      seen.add(cur);
+      const ancestor = entryById.get(cur);
+      if (!ancestor) break;
+      compactionProtectedIds.add(cur);
+      if (cur === e.firstKeptEntryId) break;
+      cur = ancestor.parentId;
+    }
+    if (entryById.has(e.firstKeptEntryId)) compactionProtectedIds.add(e.firstKeptEntryId);
+  }
   // 每种 system 内容的最后一次出现（保留最后一份）。
   const lastSystem = new Map();
   for (let i = 0; i < entries.length; i += 1) {
@@ -232,7 +247,7 @@ export function buildIndexes(entries, o) {
       if (!firstImageAt.has(h)) firstImageAt.set(h, i + ":" + k);
     }
   }
-  return { cut: cutoffIndex(entries, o.keepTurns), ids, entryById, lastEditIdx, lastSystem, deadCalls, assistantsByParent, firstImageAt };
+  return { cut: cutoffIndex(entries, o.keepTurns), ids, entryById, lastEditIdx, lastSystem, deadCalls, assistantsByParent, firstImageAt, compactionProtectedIds };
 }
 
 export function findAnomalies(entries, opts = {}) {
@@ -252,7 +267,7 @@ export function findAnomalies(entries, opts = {}) {
  * 若某个样本从绿变红，说明这两段之间还有没搬干净的共享状态。
  */
 export function judgeEntries(entries, o, idx) {
-  const { ids, entryById, lastEditIdx, lastSystem, deadCalls, assistantsByParent, firstImageAt, cut } = idx;
+  const { ids, entryById, lastEditIdx, lastSystem, deadCalls, assistantsByParent, firstImageAt, compactionProtectedIds, cut } = idx;
   const out = [];
   for (let i = 0; i < entries.length; i += 1) {
     const e = entries[i];
@@ -262,7 +277,7 @@ export function judgeEntries(entries, o, idx) {
     }
     const m = e.message ?? {};
 
-    if (e.type === "message" && m.role === "assistant" && isEmptyContent(m.content) && Number(m?.usage?.totalTokens ?? 0) === 0) {
+    if (e.type === "message" && m.role === "assistant" && isEmptyContent(m.content) && Number(m?.usage?.totalTokens ?? 0) === 0 && !compactionProtectedIds.has(e.id)) {
       out.push({ entry: i, block: null, kind: KIND.ZERO_TOKEN, bytes: 0, why: "空 content 且 0 token：失败的模型调用留下的空壳" });
       continue;
     }
@@ -865,7 +880,23 @@ export function applyRelink(lines, entries, chosen) {
 }
 
 export function applyRemoval(lines, entries, chosen) {
-  const drop = new Set(chosen.filter((a) => a.block === null && REMOVABLE.includes(a.kind)).map((a) => a.entry));
+  const protectedIds = new Set();
+  const byId = new Map(entries.filter((e) => typeof e?.id === "string").map((e) => [e.id, e]));
+  for (const e of entries) {
+    if (e?.type !== "compaction" || typeof e.firstKeptEntryId !== "string" || e.firstKeptEntryId === e.id) continue;
+    let cur = e.parentId;
+    const seen = new Set();
+    while (typeof cur === "string" && !seen.has(cur)) {
+      seen.add(cur);
+      const ancestor = byId.get(cur);
+      if (!ancestor) break;
+      protectedIds.add(cur);
+      if (cur === e.firstKeptEntryId) break;
+      cur = ancestor.parentId;
+    }
+    if (byId.has(e.firstKeptEntryId)) protectedIds.add(e.firstKeptEntryId);
+  }
+  const drop = new Set(chosen.filter((a) => a.block === null && REMOVABLE.includes(a.kind) && !protectedIds.has(entries[a.entry]?.id)).map((a) => a.entry));
   // 被删条目里「parentId 本来就指向不存在的 id」的条数。
   //
   // 为什么要有（2026-11-27 实测到的真缺陷）：verify 的「悬空减少量 == 接链数」

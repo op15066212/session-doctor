@@ -3,7 +3,7 @@
 // 事故（2026-11-26）：折了 20 张超限图片、链上 40 → 20，返回里没有 folded 字段，
 // 界面上那行写「完成 … 无变化」—— 那是关于一次真实改动的假话。
 // 判的是「返回对象的键」而不是某次具体输出：漏字段与「这次没折」在输出上长得一样。
-import { applyFold, applyClean, applyRelink, applyChosen, measure, verify, KIND, DEFAULTS } from "./lib/session-fix.mjs";
+import { applyFold, applyClean, applyRelink, applyRemoval, applyChosen, findAnomalies, measure, verify, KIND, DEFAULTS } from "./lib/session-fix.mjs";
 
 let fail = 0;
 const ok = (name, cond, detail = "") => { console.log((cond ? "OK   " : "FAIL ") + name + (detail ? "  [" + detail + "]" : "")); if (!cond) fail += 1; };
@@ -48,6 +48,19 @@ const verifyArgs = { relinked: repairOk.relinked, compactionRelinkIds: repairOk.
 ok("compaction 修复通过结构 verifier", verify(verifyBefore, verifyAfter, verifyArgs).ok);
 const unchangedCompaction = verify(verifyBefore, verifyBefore, { relinked: 1, compactionRelinkIds: ["compact"] });
 ok("compaction 指针未改变时 verifier 拒绝", !unchangedCompaction.ok);
+
+const protectedRows = [
+  { type: "message", id: "keep-parent", parentId: null, message: { role: "user", content: [{ type: "text", text: "kept" }] } },
+  { type: "message", id: "before-keep", parentId: null, message: { role: "assistant", content: [], usage: { totalTokens: 0 } } },
+  { type: "message", id: "zero-bridge", parentId: "keep-parent", message: { role: "assistant", content: [], usage: { totalTokens: 0 } } },
+  { type: "compaction", id: "compact", parentId: "zero-bridge", firstKeptEntryId: "zero-bridge" },
+];
+const protectedLines = protectedRows.map((e) => JSON.stringify(e));
+const reported = findAnomalies(protectedRows, {});
+ok("compaction 保留链零 token 不再报可删", !reported.some((a) => a.kind === KIND.ZERO_TOKEN && a.entry === 2));
+const forced = applyRemoval(protectedLines, protectedRows, [{ entry: 2, block: null, kind: KIND.ZERO_TOKEN }]);
+const forcedRows = forced.lines.map((line) => JSON.parse(line));
+ok("旧界面删除选择也不能删 compaction 保留链", forcedRows.some((e) => e.id === "zero-bridge"));
 
 // ④ 删除报 removed / thinkRemoved（thinkRemoved 进了判据，漏传会让合法删除被判红）
 const rm = applyChosen([], [], []);
