@@ -181,17 +181,17 @@ export function buildIndexes(entries, o) {
   const compactionProtectedIds = new Set();
   for (const e of entries) {
     if (e?.type !== "compaction" || typeof e.firstKeptEntryId !== "string" || e.firstKeptEntryId === e.id) continue;
-    let cur = e.parentId;
-    const seen = new Set();
-    while (typeof cur === "string" && !seen.has(cur)) {
-      seen.add(cur);
-      const ancestor = entryById.get(cur);
-      if (!ancestor) break;
-      compactionProtectedIds.add(cur);
-      if (cur === e.firstKeptEntryId) break;
-      cur = ancestor.parentId;
+    for (const start of [e.parentId, e.firstKeptEntryId]) {
+      let cur = start;
+      const seen = new Set();
+      while (typeof cur === "string" && !seen.has(cur)) {
+        seen.add(cur);
+        const ancestor = entryById.get(cur);
+        if (!ancestor) break;
+        compactionProtectedIds.add(cur);
+        cur = ancestor.parentId;
+      }
     }
-    if (entryById.has(e.firstKeptEntryId)) compactionProtectedIds.add(e.firstKeptEntryId);
   }
   // 每种 system 内容的最后一次出现（保留最后一份）。
   const lastSystem = new Map();
@@ -884,17 +884,17 @@ export function applyRemoval(lines, entries, chosen) {
   const byId = new Map(entries.filter((e) => typeof e?.id === "string").map((e) => [e.id, e]));
   for (const e of entries) {
     if (e?.type !== "compaction" || typeof e.firstKeptEntryId !== "string" || e.firstKeptEntryId === e.id) continue;
-    let cur = e.parentId;
-    const seen = new Set();
-    while (typeof cur === "string" && !seen.has(cur)) {
-      seen.add(cur);
-      const ancestor = byId.get(cur);
-      if (!ancestor) break;
-      protectedIds.add(cur);
-      if (cur === e.firstKeptEntryId) break;
-      cur = ancestor.parentId;
+    for (const start of [e.parentId, e.firstKeptEntryId]) {
+      let cur = start;
+      const seen = new Set();
+      while (typeof cur === "string" && !seen.has(cur)) {
+        seen.add(cur);
+        const ancestor = byId.get(cur);
+        if (!ancestor) break;
+        protectedIds.add(cur);
+        cur = ancestor.parentId;
+      }
     }
-    if (byId.has(e.firstKeptEntryId)) protectedIds.add(e.firstKeptEntryId);
   }
   const drop = new Set(chosen.filter((a) => a.block === null && REMOVABLE.includes(a.kind) && !protectedIds.has(entries[a.entry]?.id)).map((a) => a.entry));
   // 被删条目里「parentId 本来就指向不存在的 id」的条数。

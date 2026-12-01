@@ -51,14 +51,14 @@ ok("compaction 指针未改变时 verifier 拒绝", !unchangedCompaction.ok);
 
 const protectedRows = [
   { type: "message", id: "keep-parent", parentId: null, message: { role: "user", content: [{ type: "text", text: "kept" }] } },
-  { type: "message", id: "before-keep", parentId: null, message: { role: "assistant", content: [], usage: { totalTokens: 0 } } },
   { type: "message", id: "zero-bridge", parentId: "keep-parent", message: { role: "assistant", content: [], usage: { totalTokens: 0 } } },
-  { type: "compaction", id: "compact", parentId: "zero-bridge", firstKeptEntryId: "zero-bridge" },
+  { type: "message", id: "compact-parent", parentId: null, message: { role: "user", content: [{ type: "text", text: "compact" }] } },
+  { type: "compaction", id: "compact", parentId: "compact-parent", firstKeptEntryId: "zero-bridge" },
 ];
 const protectedLines = protectedRows.map((e) => JSON.stringify(e));
 const reported = findAnomalies(protectedRows, {});
-ok("compaction 保留链零 token 不再报可删", !reported.some((a) => a.kind === KIND.ZERO_TOKEN && a.entry === 2));
-const forced = applyRemoval(protectedLines, protectedRows, [{ entry: 2, block: null, kind: KIND.ZERO_TOKEN }]);
+ok("compaction 保留链零 token 不再报可删", !reported.some((a) => a.kind === KIND.ZERO_TOKEN && a.entry === 1));
+const forced = applyRemoval(protectedLines, protectedRows, [{ entry: 1, block: null, kind: KIND.ZERO_TOKEN }]);
 const forcedRows = forced.lines.map((line) => JSON.parse(line));
 ok("旧界面删除选择也不能删 compaction 保留链", forcedRows.some((e) => e.id === "zero-bridge"));
 
