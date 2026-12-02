@@ -59,3 +59,10 @@ export function metaOf(kind) {
 }
 
 export const actionOf = (kind) => metaOf(kind).action;
+
+
+// relink 只有扫描给出可信候选时才可执行；kind 本身不足以证明可修。
+export function canExecute(a) {
+	const meta = metaOf(a?.kind);
+	return meta.action !== "info" && (a?.kind !== "broken-compaction" || (typeof a.repairCandidateId === "string" && a.repairCandidateId.length > 0));
+}

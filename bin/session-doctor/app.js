@@ -7,7 +7,7 @@
 import { h, render } from "./vendor/preact.mjs";
 import htm from "./vendor/htm.mjs";
 import { api } from "./api.js";
-import { PHASE, ALL, getState, setState, subscribe, togglePick, toggleAll, toggleActions, toggleKind, groupPicks } from "./store.js";
+import { PHASE, ALL, getState, setState, subscribe, togglePick, toggleAll, toggleActions, toggleKind, groupPicks, unavailablePicks } from "./store.js";
 import { fmtMB, fmtClock } from "./format.js";
 import { TopBar, ErrorBar, WarnBar, StatusBar, Sidebar, Toolbar, RowList, LogPanel, Splitter, ConfirmDialog } from "./components.js";
 
@@ -142,27 +142,44 @@ async function runScan(opts = {}) {	scanning = true;
 
 function askApply() {
 	const groups = groupPicks();
-	if (!groups.length) return;
+	const skipped = unavailablePicks();
+	if (!groups.length && !skipped.length) return;
 	const rem = groups.reduce((n, g) => n + g.rem, 0);
 	const fold = groups.reduce((n, g) => n + g.fold, 0);
 	const bytes = groups.reduce((n, g) => n + g.bytes, 0);
 	setUi({
 		asking: true,
-		askBody: "将改动 " + groups.length + " 个文件：删 " + rem + " 条、折 " + fold + " 块，约省 " + fmtMB(bytes)
-			+ "。\n\n执行前每个文件整份备份到 .session-backups/<时间戳>/；结构判据不通过就拒绝写盘。",
+		askBody: (groups.length
+			? "将改动 " + groups.length + " 个文件：删 " + rem + " 条、折 " + fold + " 块，约省 " + fmtMB(bytes)
+			: "没有可安全执行的选中项。")
+			+ (skipped.length ? "\n\n将跳过 " + skipped.length + " 个没有可验证修复来源的异常，未写入这些项。" : "")
+			+ "\n\n执行前每个文件整份备份到 .session-backups/<时间戳>/；结构判据不通过就拒绝写盘。",
 	});
 }
 
 async function doApply() {	if (applying) return;
+	const skipped = unavailablePicks();
 	const groups = groupPicks();
 	setUi({ asking: false });
-	if (!groups.length) return;
+	if (!groups.length) {
+		if (skipped.length) {
+			const lines = skipped.map(({ file, anomaly }) => '<span class="no">✕ 跳过，无法安全修复</span>  ' + file.slice(0, 30) + '  ' + (anomaly.why || "没有可验证的修复来源"));
+			pushLog(lines);
+			setState({ phase: PHASE.IDLE, warn: skipped.length + " 个已选异常没有安全修复来源，未写入任何文件。原因见下方日志。", progress: null });
+		}
+		return;
+	}
 
 	applying = true;
 	try {
 		setState({ phase: PHASE.APPLY, error: "", progress: { done: 0, total: groups.length, note: "准备执行…" } });
 		const lines = [];
 		let failed = 0;
+
+		if (skipped.length) {
+			failed += 1;
+			for (const { file, anomaly } of skipped) lines.push('<span class="no">✕ 跳过，无法安全修复</span>  ' + file.slice(0, 30) + '  ' + (anomaly.why || "没有可验证的修复来源"));
+		}
 		for (const [i, g] of groups.entries()) {
 			setState({
 				phase: PHASE.APPLY,

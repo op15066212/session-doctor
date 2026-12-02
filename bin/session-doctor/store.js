@@ -12,7 +12,7 @@
  *                     └─err→ error
  */
 
-import { actionOf, metaOf, ACTIONS } from "./kinds.js";
+import { actionOf, metaOf, canExecute, ACTIONS } from "./kinds.js";
 
 export const PHASE = {
 	IDLE: "idle",
@@ -105,7 +105,7 @@ export function fileTotals(f) {
 		const act = actionOf(a.kind);
 		if (act === "remove") removable += 1;
 		else if (act === "fold" || act === "strip") foldable += 1;
-		else if (act === "relink") relink += 1;
+		else if (act === "relink" && canExecute(a)) relink += 1;
 		else if (act === "clean") clean += 1;
 	}
 	return { anomalies, removable, foldable, relink, clean, bytes };
@@ -193,7 +193,7 @@ export function actionGroups(s = state) {
 	for (const [f, fi] of scopeOf(s)) {
 		for (const a of f.anomalies || []) {
 			const act = actionOf(a.kind);
-			if (!ACTIONS[act]) continue;
+			if (!ACTIONS[act] || !canExecute(a)) continue;
 			const n = a.aggregate ? a.count : 1;
 			let g = map.get(act);
 			if (!g) { g = { act, ...ACTIONS[act], count: 0, picked: 0 }; map.set(act, g); }
@@ -212,7 +212,7 @@ export function actionGroups(s = state) {
 export function toggleActions(acts) {
 	const want = [];
 	for (const [f, fi] of scopeOf()) for (const a of f.anomalies || []) {
-		if (acts.includes(actionOf(a.kind))) want.push([fi, a]);
+		if (acts.includes(actionOf(a.kind)) && canExecute(a)) want.push([fi, a]);
 	}
 	if (!want.length) return;
 	const all = want.every(([fi, a]) => state.picks.has(pickKey(fi, a)));
@@ -241,7 +241,7 @@ export function toggleAll() {
 /** 勾选/取消某一类（当前视图作用域）。已经是全选就整类取消，否则整类勾上。 */
 export function toggleKind(kind) {
 	const hit = [];
-	for (const [f, fi] of scopeOf()) for (const a of f.anomalies || []) if (a.kind === kind) hit.push([fi, a]);
+	for (const [f, fi] of scopeOf()) for (const a of f.anomalies || []) if (a.kind === kind && canExecute(a)) hit.push([fi, a]);
 	if (!hit.length) return;
 	const all = hit.every(([fi, a]) => state.picks.has(pickKey(fi, a)));
 	const next = new Set(state.picks);
@@ -253,10 +253,21 @@ export function toggleKind(kind) {
 }
 
 /** 把勾选整理成「按文件分组」的请求体。没勾的文件不出现。 */
+/** 当前视图中已勾选但缺少安全修复来源的异常。全选照常勾选，执行前显式说明这些项被跳过。 */
+export function unavailablePicks(s = state) {
+	const out = [];
+	scopeOf(s).forEach(([f, fi]) => {
+		for (const a of f.anomalies || []) {
+			if (s.picks.has(pickKey(fi, a)) && !canExecute(a)) out.push({ file: f.name, anomaly: a });
+		}
+	});
+	return out;
+}
+
 export function groupPicks(s = state) {
 	const byFile = new Map();
-	s.files.forEach((f, fi) => {
-		const hit = f.anomalies.filter((a) => s.picks.has(pickKey(fi, a)));
+	scopeOf(s).forEach(([f, fi]) => {
+		const hit = f.anomalies.filter((a) => s.picks.has(pickKey(fi, a)) && canExecute(a));
 		if (!hit.length) return;
 		byFile.set(fi, {
 			index: fi,

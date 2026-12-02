@@ -5,8 +5,17 @@
 // 判的是「返回对象的键」而不是某次具体输出：漏字段与「这次没折」在输出上长得一样。
 import { applyFold, applyClean, applyRelink, applyRemoval, applyChosen, findAnomalies, measure, verify, KIND, DEFAULTS } from "./lib/session-fix.mjs";
 
+import { canExecute } from "./session-doctor/kinds.js";
+
 let fail = 0;
 const ok = (name, cond, detail = "") => { console.log((cond ? "OK   " : "FAIL ") + name + (detail ? "  [" + detail + "]" : "")); if (!cond) fail += 1; };
+
+const noCandidateCompaction = { kind: "broken-compaction", repairCandidateId: null };
+const ordinaryBrokenLink = { kind: "broken-link" };
+const candidateCompaction = { kind: "broken-compaction", repairCandidateId: "parent" };
+ok("无候选压缩断链不可执行", !canExecute(noCandidateCompaction));
+ok("普通断链仍可执行", canExecute(ordinaryBrokenLink));
+ok("有候选压缩断链可执行", canExecute(candidateCompaction));
 
 const T = "2026-11-26T01:00:00.000Z";
 const lines = [JSON.stringify({ type: "message", id: "m1", parentId: null, timestamp: T, message: { role: "assistant", api: "openai-completions", provider: "test", model: "qwen", content: [{ type: "text", text: "x".repeat(40000) }] } })];
