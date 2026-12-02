@@ -167,7 +167,7 @@ async function doApply() {	if (applying) return;
 			setState({
 				phase: PHASE.APPLY,
 				progress: { done: i, total: groups.length, note: "执行中 " + (i + 1) + "/" + groups.length + "：" + g.name.slice(0, 18) + "…" },
-			});			const res = await api.apply(g.path, g.entries);			if (!res.ok) {
+			});			const res = await api.apply(g.path, g.snapshot, g.entries);			if (!res.ok) {
 				failed += 1;
 			const why = res.error || "服务没给原因（这条本身是缺陷：失败必须说出为什么）";
 			lines.push('<span class="no">✕ 失败</span>  ' + g.name.slice(0, 30) + "  " + why);

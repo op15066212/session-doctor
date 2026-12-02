@@ -263,11 +263,12 @@ export function groupPicks(s = state) {
 			path: f.path,
 			name: f.name,
 			sizeMB: f.sizeMB,
+			snapshot: f.snapshot,
 			// 聚合项（aggregate: entry=-1）走 all:true：服务端自己重新判定该类全部。
 			// 界面**不传**上万条下标 —— 那既超请求体上限，又把判定复制到界面上（判定只能一处）。
 			entries: hit.map((a) => (a.aggregate
-				? { entry: -1, block: null, kind: a.kind, aggregate: true }
-				: { entry: a.entry, block: a.block, kind: a.kind, ...(typeof a.repairCandidateId === "string" ? { repairCandidateId: a.repairCandidateId } : {}) })),
+				? { entry: -1, block: null, kind: a.kind, aggregate: true, anomalyId: a.anomalyId }
+				: { entry: a.entry, block: a.block, kind: a.kind, ...(typeof a.anomalyId === "string" ? { anomalyId: a.anomalyId } : {}), ...(typeof a.repairCandidateId === "string" ? { repairCandidateId: a.repairCandidateId } : {}) })),
 			// 计数：聚合项算它代表的**真实条数**，不是 1。
 			// 否则确认框写「将删 1 条」而实际删 12 万条 —— 那是假话，而且是关于不可逆动作的假话。
 			rem: hit.filter((a) => actionOf(a.kind) === "remove").reduce((n, a) => n + (a.aggregate ? a.count : 1), 0),

@@ -18,8 +18,18 @@ const TIMEOUT_MS = 120000;
 async function request(path, init) {
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
-	try {		const res = await fetch(BASE + path, { ...init, signal: controller.signal });		if (!res.ok) return { ok: false, error: "HTTP " + res.status };
+	try {
+		const res = await fetch(BASE + path, { ...init, signal: controller.signal });
+		if (!res.ok) {
+			let detail = "HTTP " + res.status;
+			try {
+				const body = await res.json();
+				detail = body.reason || body.error || detail;
+			} catch { /* 非 JSON 错误页：保留 HTTP 状态 */ }
+			return { ok: false, error: detail };
+		}
 		const data = await res.json();
+		if (data && data.ok === false) return { ok: false, error: data.reason || "执行被拒绝", data };
 		return { ok: true, data };
 	} catch (error) {
 		const msg = error?.name === "AbortError"
@@ -39,9 +49,9 @@ export const api = {
 	scan: () => request("/api/scan"),
 
 	/** entries: [{ entry, entry 内块下标, kind }]；只传用户勾的那几条。 */
-	apply: (path, entries) => request("/api/apply", {
+	apply: (path, snapshot, entries) => request("/api/apply", {
 		method: "POST",
 		headers: { "content-type": "application/json" },
-		body: JSON.stringify({ path, entries }),
+		body: JSON.stringify({ path, snapshot, entries }),
 	}),
 };

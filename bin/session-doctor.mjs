@@ -29,11 +29,12 @@
  */
 import { createServer } from "node:http";
 import { readFileSync, readdirSync, statSync, existsSync } from "node:fs";
-import { join, basename, resolve, sep, normalize } from "node:path";
+import { join, resolve, sep, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { exec } from "node:child_process";
 import { homedir } from "node:os";
-import { readSession, findAnomalies, applyChosen, applyFold, measure, verify, writeWithBackup, KIND, REMOVABLE, FOLDABLE, RELINKABLE, CLEANABLE, DEFAULTS, applyRelink, applyClean, pruneBackups } from "./lib/session-fix.mjs";
+import { createHash } from "node:crypto";
+import { readSession, findAnomalies, applyChosen, applyFold, measure, verify, writeWithBackup, CLEANABLE, DEFAULTS, applyRelink, applyClean, pruneBackups } from "./lib/session-fix.mjs";
 
 const args = process.argv.slice(2);
 const pickArg = (name, dflt) => {
@@ -121,11 +122,27 @@ function projectOf(file) {
 	return dir;
 }
 
+/** 快照和候选 ID 都由当前扫描内容派生；执行前对拍，防止旧界面下标误指向新条目。 */
+function snapshotOf(lines) {
+	const h = createHash("sha256");
+	for (const line of lines) h.update(line).update("\n");
+	return h.digest("hex");
+}
+function candidateId(anomaly, entries) {
+	const e = entries[anomaly.entry];
+	const subject = typeof e?.id === "string" ? e.id : "line:" + anomaly.entry;
+	return createHash("sha256").update(subject + "|" + String(anomaly.block ?? "e") + "|" + anomaly.kind).digest("hex").slice(0, 24);
+}
+function withCandidateId(anomaly, entries) {
+	return { ...anomaly, anomalyId: candidateId(anomaly, entries) };
+}
+
 async function scanAll() {
 	const out = [];
 	for (const f of listFiles()) {
 		const { lines, entries } = await readSession(f.path);
-		const raw = findAnomalies(entries);
+		const snapshot = snapshotOf(lines);
+		const raw = findAnomalies(entries).map((a) => withCandidateId(a, entries));
 		/**
 		 * 同类超过 SAME_KIND_CAP 条就折叠成**一条聚合项**。
 		 *
@@ -147,9 +164,11 @@ async function scanAll() {
 				bytes: list.reduce((n, a) => n + a.bytes, 0),
 				aggregate: true,
 				why: list[0].why + "（共 " + list.length + " 条，逐条列出没有意义）",
+				anomalyId: candidateId({ entry: -1, block: null, kind }, entries),
 			});
 		}
 		out.push({
+			snapshot,
 			path: f.path, name: f.name, project: f.project,
 			sizeMB: +(f.size / 1048576).toFixed(1),
 			entries: entries.length,
@@ -236,6 +255,21 @@ export function createDoctorServer() {
 			const expanded = aggKinds.size
 				? findAnomalies(entries).filter((a) => aggKinds.has(a.kind))
 				: [];
+			const currentAnomalies = findAnomalies(entries).map((a) => ({ ...a, anomalyId: candidateId(a, entries) }));
+			const currentById = new Map(currentAnomalies.map((a) => [a.anomalyId, a]));
+			if (typeof body.snapshot !== "string" || body.snapshot !== snapshotOf(lines)) {
+				json(200, { ok: false, stale: true, reason: "扫描结果已过期：文件在扫描后发生变化，未写盘；请重新扫描" });
+				return;
+			}
+			for (const item of entriesIn) {
+				const expected = item.aggregate
+					? candidateId({ entry: -1, block: null, kind: item.kind }, entries)
+					: currentById.get(item.anomalyId)?.anomalyId;
+				if (typeof expected !== "string" || item.anomalyId !== expected) {
+					json(200, { ok: false, stale: true, reason: "选择项已过期或不再对应当前异常，未写盘；请重新扫描" });
+					return;
+				}
+			}
 			const chosen = [...expanded, ...entriesIn.filter((a) => !a.aggregate)]
 				.map((a) => ({ entry: a.entry, block: a.block, kind: a.kind, ...(typeof a.repairCandidateId === "string" ? { repairCandidateId: a.repairCandidateId } : {}) }));
 			// 顺序：先折后删。两者都用**原始下标**，所以先做不改变行数的那一步。

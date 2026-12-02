@@ -350,7 +350,7 @@ export function judgeEntries(entries, o, idx) {
       const onlyWsText = types.every((t) => t === "text") && m.content.every((b) => !String(b.text || "").trim());
       const onlyDeadCalls = types.every((t) => t === "toolCall") && m.content.every((b) => deadCalls.has(b.id));
 
-      if (onlyThinking) {
+      if (onlyThinking && !compactionProtectedIds.has(e.id)) {
         // 孤立的 thinking-only：没有同父的兄弟 assistant 带非思考内容可合并（Claude Code 的
         // filterOrphanedThinkingOnlyMessages 判法）。pi 里消息不分片，所以「孤立」= 无兄弟。
         const sibs = assistantsByParent.get(typeof e.parentId === "string" ? e.parentId : "(root)") || [];
@@ -364,7 +364,7 @@ export function judgeEntries(entries, o, idx) {
         out.push({ entry: i, block: null, kind: KIND.WS_ONLY, bytes: 0, why: "全部文本块都是空白：模型返回了空正文" });
         continue;
       }
-      if (onlyDeadCalls) {
+      if (onlyDeadCalls && !compactionProtectedIds.has(e.id)) {
         // 整条只有死调用、没有正文：删条目（与 Claude Code 一致）
         out.push({ entry: i, block: null, kind: KIND.THINKING_ONLY, bytes: 0, why: "只有未闭环的工具调用，无正文" });
         continue;
