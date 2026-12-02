@@ -78,6 +78,18 @@ const CASES = [
     expect: KIND.BROKEN_LINK
   },
   {
+    name: "repeated-compaction：继承最近祖先的有效保留边界",
+    entries: [user("keep", null, "保留上下文"), { type: "compaction", id: "c1", parentId: "keep", firstKeptEntryId: "keep" }, user("after-c1", "c1", "后续消息"), { type: "compaction", id: "c2", parentId: "after-c1", firstKeptEntryId: "lost", firstKeptEntryIndex: -1 }],
+    opts: {},
+    expect: KIND.REPAIRABLE_COMPACTION
+  },
+  {
+    name: "repeated-compaction：旧保留边界丢失时回退到上一压缩后的首项",
+    entries: [user("old", null, "旧上下文"), { type: "compaction", id: "c1", parentId: "old", firstKeptEntryId: "gone" }, user("after-c1", "c1", "仍在上下文的首项"), asst("bridge", "after-c1", [{ type: "text", text: "桥接" }]), { type: "compaction", id: "c2", parentId: "bridge", firstKeptEntryId: "lost", firstKeptEntryIndex: -1 }],
+    opts: {},
+    expect: KIND.REPAIRABLE_COMPACTION
+  },
+  {
     name: "repairable-compaction：旧索引唯一指向父链 → 可修",
     entries: [user("u1", null, "hi"), { type: "compaction", id: "c1", parentId: "u1", firstKeptEntryId: "missing", firstKeptEntryIndex: 0 }],
     opts: {},
@@ -442,12 +454,12 @@ const CASES = [
 //
 // 它先拦住的不是故意删除，是我自己的手滑：加块级样本时我插错位置、
 // 多一个收尾大括号、漏一个 name，三次都是这条断言或语法检查先报出来的。
-const EXPECTED = 41;
+const EXPECTED = 43;
+let bad = 0;
 if (CASES.length !== EXPECTED) {
   console.log("FAIL  样本条数 " + CASES.length + "，期望 " + EXPECTED + "（有人删、合并或插错了样本）");
   bad += 1;
 }
-let bad = 0;
 for (const c of CASES) {
   let kinds;
   try {

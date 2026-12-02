@@ -135,6 +135,26 @@ export function chainOf(entries) {
   }
   return chain.reverse();
 }
+function inheritedCompactionCandidate(entry, entryById) {
+  const path = [];
+  const seen = new Set();
+  let cur = typeof entry.parentId === "string" ? entry.parentId : null;
+  while (cur && !seen.has(cur)) {
+    seen.add(cur);
+    const node = entryById.get(cur);
+    if (!node) break;
+    path.push(node);
+    cur = typeof node.parentId === "string" ? node.parentId : null;
+  }
+  const previousIndex = path.findIndex((node) => node.type === "compaction");
+  if (previousIndex < 0) return null;
+  const previous = path[previousIndex];
+  if (previous.firstKeptEntryId !== previous.id) {
+    const keptIndex = path.findIndex((node) => node.id === previous.firstKeptEntryId);
+    if (keptIndex > previousIndex) return previous.firstKeptEntryId;
+  }
+  return previousIndex > 0 ? path[previousIndex - 1].id : null;
+}
 /** 从尾部数 keepTurns 个 user 消息，它之前的一律算「老轮次」（可折叠）。 */
 export function cutoffIndex(entries, keepTurns) {
   let seen = 0;
@@ -448,20 +468,29 @@ export function judgeEntries(entries, o, idx) {
     if (valid) continue;
     const legacyIndex = e.firstKeptEntryIndex;
     const legacy = Number.isInteger(legacyIndex) && legacyIndex >= 0 && legacyIndex < entries.length ? entries[legacyIndex] : null;
-    let legacyValid = false;
-    if (legacy && legacy.type !== "session" && typeof legacy.id === "string") {
+    let candidateId = legacy && legacy.type !== "session" && typeof legacy.id === "string" ? legacy.id : null;
+    let candidateOnParentChain = false;
+    cur = typeof e.parentId === "string" ? e.parentId : null;
+    const candidatePath = new Set();
+    while (cur && !candidatePath.has(cur)) {
+      if (cur === candidateId) { candidateOnParentChain = true; break; }
+      candidatePath.add(cur);
+      cur = entryById.get(cur)?.parentId ?? null;
+    }
+    if (!candidateOnParentChain) {
+      candidateId = inheritedCompactionCandidate(e, entryById);
       cur = typeof e.parentId === "string" ? e.parentId : null;
-      const path = new Set();
-      while (cur && !path.has(cur)) {
-        if (cur === legacy.id) { legacyValid = true; break; }
-        path.add(cur);
+      const inheritedPath = new Set();
+      while (candidateId && cur && !inheritedPath.has(cur)) {
+        if (cur === candidateId) { candidateOnParentChain = true; break; }
+        inheritedPath.add(cur);
         cur = entryById.get(cur)?.parentId ?? null;
       }
     }
-    out.push({ entry: i, block: null, kind: legacyValid ? KIND.REPAIRABLE_COMPACTION : KIND.BROKEN_COMPACTION, bytes: 0,
-      repairCandidateId: legacyValid ? legacy.id : null,
+    out.push({ entry: i, block: null, kind: candidateOnParentChain ? KIND.REPAIRABLE_COMPACTION : KIND.BROKEN_COMPACTION, bytes: 0,
+      repairCandidateId: candidateOnParentChain ? candidateId : null,
       why: "compaction.firstKeptEntryId 不在该压缩点的父链上；Pi 投影会漏掉保留上下文",
-      preview: "firstKeptEntryId " + String(e.firstKeptEntryId ?? "<missing>").slice(0, 8) + (legacyValid ? "；旧索引可唯一定位" : "；无可验证修复来源") });
+      preview: "firstKeptEntryId " + String(e.firstKeptEntryId ?? "<missing>").slice(0, 8) + (candidateOnParentChain ? "；祖先 compaction 保留点可验证" : "；无可验证修复来源") });
   }
 
   // Offer only known-compatible signatures. Also inspect the latest replacement layer.

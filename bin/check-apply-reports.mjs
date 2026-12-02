@@ -57,6 +57,16 @@ const verifyArgs = { relinked: repairOk.relinked, compactionRelinkIds: repairOk.
 ok("compaction 修复通过结构 verifier", verify(verifyBefore, verifyAfter, verifyArgs).ok);
 const unchangedCompaction = verify(verifyBefore, verifyBefore, { relinked: 1, compactionRelinkIds: ["compact"] });
 ok("compaction 指针未改变时 verifier 拒绝", !unchangedCompaction.ok);
+const repeatedRows = [
+  { type: "message", id: "keep", parentId: null, message: { role: "user", content: "保留" } },
+  { type: "compaction", id: "c1", parentId: "keep", firstKeptEntryId: "keep" },
+  { type: "message", id: "after-c1", parentId: "c1", message: { role: "user", content: "后续" } },
+  { type: "compaction", id: "c2", parentId: "after-c1", firstKeptEntryId: "lost", firstKeptEntryIndex: -1 },
+];
+const repeatedLines = repeatedRows.map((e) => JSON.stringify(e));
+const repeatedAnomaly = findAnomalies(repeatedRows, {}).find((a) => a.entry === 3);
+const repeatedRepair = applyRelink(repeatedLines, repeatedRows, repeatedAnomaly ? [{ ...repeatedAnomaly }] : []);
+ok("扫描候选实际驱动重复 compaction 接链", repeatedAnomaly?.repairCandidateId === "keep" && repeatedRepair.relinked === 1 && JSON.parse(repeatedRepair.lines[3]).firstKeptEntryId === "keep", JSON.stringify({ anomaly: repeatedAnomaly, relinked: repeatedRepair.relinked }));
 
 const protectedRows = [
   { type: "message", id: "keep-parent", parentId: null, message: { role: "user", content: [{ type: "text", text: "kept" }] } },
