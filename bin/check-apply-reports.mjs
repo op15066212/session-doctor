@@ -80,6 +80,15 @@ ok("compaction 保留链零 token 不再报可删", !reported.some((a) => a.kind
 const forced = applyRemoval(protectedLines, protectedRows, [{ entry: 1, block: null, kind: KIND.ZERO_TOKEN }]);
 const forcedRows = forced.lines.map((line) => JSON.parse(line));
 ok("旧界面删除选择也不能删 compaction 保留链", forcedRows.some((e) => e.id === "zero-bridge"));
+const whitespaceProtectedRows = [
+  { type: "message", id: "ws-kept", parentId: null, message: { role: "assistant", content: [{ type: "text", text: " " }] } },
+  { type: "compaction", id: "ws-compact", parentId: "ws-kept", firstKeptEntryId: "ws-kept" },
+];
+const whitespaceAnomalies = findAnomalies(whitespaceProtectedRows, {});
+ok("compaction 保留链空白正文不再报告为可删", !whitespaceAnomalies.some((a) => a.kind === KIND.WS_ONLY && a.entry === 0));
+const whitespaceForced = applyRemoval(whitespaceProtectedRows.map((e) => JSON.stringify(e)), whitespaceProtectedRows, [{ entry: 0, block: null, kind: KIND.WS_ONLY }]);
+ok("旧客户端空白正文删除请求保留 compaction 起点", whitespaceForced.lines.some((line) => JSON.parse(line).id === "ws-kept"));
+
 
 const protectedSystem = [
   { type: "message", id: "system-kept", parentId: null, message: { role: "system", content: [{ type: "text", text: "same prompt" }] } },

@@ -380,7 +380,7 @@ export function judgeEntries(entries, o, idx) {
           continue;
         }
       }
-      if (onlyWsText) {
+      if (onlyWsText && !compactionProtectedIds.has(e.id)) {
         out.push({ entry: i, block: null, kind: KIND.WS_ONLY, bytes: 0, why: "全部文本块都是空白：模型返回了空正文" });
         continue;
       }
