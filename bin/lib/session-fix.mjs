@@ -14,7 +14,7 @@
  *   dup-image     图片：同一会话内 data 完全相同，第 2 份起不产生任何新信息
  *   big-text / big-thinking / big-toolcall  老轮次里的大块：留头尾，中间标「已折叠」
  */
-import { createReadStream, writeFileSync, copyFileSync, statSync, readdirSync, rmSync, mkdirSync } from "node:fs";
+import { constants, createReadStream, writeFileSync, copyFileSync, statSync, lstatSync, readdirSync, rmSync, mkdirSync, mkdtempSync, renameSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { dirname, basename, join } from "node:path";
 import readline from "node:readline";
@@ -1344,13 +1344,36 @@ const dirSize = (dir) => {
   }
   return n;
 };
-/** 写盘：先复制原件到备份目录（逐字节），再覆盖。返回备份路径。 */
-export function writeWithBackup(file, lines, backupDir) {
-  const bytes = lines.join("\n") + "\n";
+// A revision describes the file read by the planner, not just its size.
+export function sessionFileRevision(file) {
+  const info = lstatSync(file, { bigint: true });
+  if (!info.isFile()) throw new Error("只允许修复普通会话文件");
+  return { key: [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(":"), size: info.size, mode: Number(info.mode & 0o777n) };
+}
+
+export function assertSessionRevision(file, expected) {
+  if (sessionFileRevision(file).key !== expected.key) {
+    throw Object.assign(new Error("会话已被修改，未写盘；请关闭正在使用该会话的进程，再重新扫描"), { code: "SESSION_CHANGED" });
+  }
+}
+
+/** Keep the original until a complete backup and replacement are on disk. */
+export function writeWithBackup(file, lines, backupDir, expected = sessionFileRevision(file), beforeReplace = () => {}) {
+  assertSessionRevision(file, expected);
   mkdirSync(backupDir, { recursive: true });
   const bk = join(backupDir, basename(file));
-  copyFileSync(file, bk);
-  if (statSync(bk).size !== statSync(file).size) throw new Error("备份大小与原件不符：" + bk);
-  writeFileSync(file, bytes);
-  return { backup: bk, dir: dirname(file) };
+  const temp = mkdtempSync(join(dirname(file), ".session-doctor-"));
+  try {
+    const next = join(temp, "replacement");
+    writeFileSync(next, lines.join("\n") + "\n", { flag: "wx", mode: expected.mode, flush: true });
+    assertSessionRevision(file, expected);
+    copyFileSync(file, bk, constants.COPYFILE_EXCL);
+    if (statSync(bk, { bigint: true }).size !== expected.size) throw new Error("备份大小与原件不符：" + bk);
+    beforeReplace();
+    assertSessionRevision(file, expected);
+    renameSync(next, file);
+    return { backup: bk, dir: dirname(file) };
+  } finally {
+    try { rmSync(temp, { recursive: true, force: true }); } catch { /* A leftover temp cannot replace the session. */ }
+  }
 }

@@ -34,7 +34,7 @@ import { fileURLToPath } from "node:url";
 import { exec } from "node:child_process";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
-import { readSession, findAnomalies, applyChosen, applyFold, measure, verify, writeWithBackup, CLEANABLE, DEFAULTS, applyRelink, applyClean, pruneBackups } from "./lib/session-fix.mjs";
+import { readSession, findAnomalies, applyChosen, applyFold, measure, verify, writeWithBackup, CLEANABLE, DEFAULTS, applyRelink, applyClean, pruneBackups, sessionFileRevision, assertSessionRevision } from "./lib/session-fix.mjs";
 
 const args = process.argv.slice(2);
 const pickArg = (name, dflt) => {
@@ -123,8 +123,8 @@ function projectOf(file) {
 }
 
 /** 快照和候选 ID 都由当前扫描内容派生；执行前对拍，防止旧界面下标误指向新条目。 */
-function snapshotOf(lines) {
-	const h = createHash("sha256");
+function snapshotOf(lines, revision) {
+	const h = createHash("sha256").update(revision.key).update("\n");
 	for (const line of lines) h.update(line).update("\n");
 	return h.digest("hex");
 }
@@ -140,8 +140,18 @@ function withCandidateId(anomaly, entries) {
 async function scanAll() {
 	const out = [];
 	for (const f of listFiles()) {
-		const { lines, entries } = await readSession(f.path);
-		const snapshot = snapshotOf(lines);
+		let data;
+		let revision;
+		try {
+			revision = sessionFileRevision(f.path);
+			data = await readSession(f.path);
+			assertSessionRevision(f.path, revision);
+		} catch (error) {
+			if (["SESSION_CHANGED", "ENOENT"].includes(error.code)) continue;
+			throw error;
+		}
+		const { lines, entries } = data;
+		const snapshot = snapshotOf(lines, revision);
 		const raw = findAnomalies(entries).map((a) => withCandidateId(a, entries));
 		/**
 		 * 同类超过 SAME_KIND_CAP 条就折叠成**一条聚合项**。
@@ -245,7 +255,13 @@ export function createDoctorServer() {
 				json(400, { ok: false, reason: "路径不在会话目录内" });
 				return;
 			}
+			const revision = sessionFileRevision(target);
 			const { lines, entries } = await readSession(target);
+			assertSessionRevision(target, revision);
+			if (typeof body.snapshot !== "string" || body.snapshot !== snapshotOf(lines, revision)) {
+				json(200, { ok: false, stale: true, reason: "扫描结果已过期：文件在扫描后发生变化，未写盘；请重新扫描" });
+				return;
+			}
 			const before = measure(lines);
 			// 聚合项（entry=-1、aggregate=true）：服务端自己重新判定该类**全部**条目。
 			// 为什么不做成「界面传 12 万个下标」：那既超过请求体上限，又把判定复制到界面上 ——
@@ -257,10 +273,6 @@ export function createDoctorServer() {
 				: [];
 			const currentAnomalies = findAnomalies(entries).map((a) => ({ ...a, anomalyId: candidateId(a, entries) }));
 			const currentById = new Map(currentAnomalies.map((a) => [a.anomalyId, a]));
-			if (typeof body.snapshot !== "string" || body.snapshot !== snapshotOf(lines)) {
-				json(200, { ok: false, stale: true, reason: "扫描结果已过期：文件在扫描后发生变化，未写盘；请重新扫描" });
-				return;
-			}
 			for (const item of entriesIn) {
 				const expected = item.aggregate
 					? candidateId({ entry: -1, block: null, kind: item.kind }, entries)
@@ -308,7 +320,7 @@ export function createDoctorServer() {
 				return;
 			}
 			const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-			const { backup } = writeWithBackup(target, afterFold, join(BACKUP_ROOT, stamp));
+			const { backup } = writeWithBackup(target, afterFold, join(BACKUP_ROOT, stamp), revision);
 			// 备份只写不删会无界增长（实测 131 份 / 6.1 GB）。每次写完顺带收一次：
 			// 留最近 10 份、且不超过 7 天。清理失败不影响这次执行（备份是退路，不是主线）。
 			let pruned = null;
@@ -329,6 +341,10 @@ export function createDoctorServer() {
 		}
 		json(404, { ok: false, reason: "not found" });
 	} catch (error) {
+		if (error?.code === "SESSION_CHANGED") {
+			json(200, { ok: false, stale: true, reason: error.message });
+			return;
+		}
 		json(500, { ok: false, reason: String(error && error.message ? error.message : error) });
 	}
 	});
