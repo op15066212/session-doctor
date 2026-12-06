@@ -14,6 +14,11 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+
+// 本仓根：vendor 候选要相对仓库推导，不能写成 ~/.pi/agent/projects/... —— 那是猜出来的路径，
+// 2026-12-06 复核发现本机并不存在该目录（Ax12：没查盘就写路径）。
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 /** 可执行文件旁边是否带自己的 app 负载（resources/app.asar 或 resources/app）。 */
 export function isBundledApp(p) {
@@ -30,7 +35,7 @@ export function findElectron(env = process.env.SESSION_DOCTOR_ELECTRON) {
 	const home = homedir();
 	const candidates = [
 		// 本工具自己的 vendor（setup-electron.mjs 会建目录联接指过来）
-		join(home, ".pi", "agent", "projects", "session-doctor", "tools", "session-doctor-desktop", "vendor", "electron", exeName),
+		join(REPO_ROOT, "tools", "session-doctor-desktop", "vendor", "electron", exeName),
 		// PiDeck 装的 Electron
 		join(home, "AppData", "Local", "Programs", "PiDeck", "resources", "app.asar.unpacked", "node_modules", "electron", "dist", exeName),
 		join(home, "AppData", "Roaming", "npm", "node_modules", "electron", "dist", exeName),
