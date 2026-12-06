@@ -563,15 +563,22 @@ export function measure(lines) {
   // 这是 context_edit 清理的**唯一**正确性判据，比条数对比强。
   const editFp = new Map();
   const editBodyFp = new Map();
-  const messageBodyFp = new Map();
+  // 正文指纹按需求值（2026-12-06）：原来对**每一条** message 都 JSON.stringify 全条再 MD5，
+  // 含 base64 图片时等于哈希整份会话；而它唯一的读者是 verify 的「纯清签名不改消息正文」，
+  // 只问被清签名的那批 id。改为记住条目、被 get 时才算（缓存，重复问同一个 id 只算一次）。
+  const messageBodies = new Map();
+  const bodyFpCache = new Map();
+  // 首遍解析结果留用：下面算链上图片时不再把整份会话 parse 第二遍。
+  const parsed = [];
   for (const line of lines) {
     let e;
-    try { e = JSON.parse(line); } catch { bad += 1; continue; }
+    try { e = JSON.parse(line); } catch { bad += 1; parsed.push(null); continue; }
+    parsed.push(e);
     if (typeof e.id === "string") { ids.add(e.id); last = e.id; }
     if (typeof e.parentId === "string") parents.push(e.parentId);
     if (e.type === "context_edit" && typeof e.targetId === "string") { targets.push(e.targetId); editFp.set(e.targetId, fp(e.replacement ?? null)); editBodyFp.set(e.targetId, fp(e.replacement ? { ...e.replacement, content: stripThinkingSignatures(e.replacement.content) } : null)); if (hasThinkingSignature(e.replacement?.content)) sigIds.add(e.targetId); }
     const m = e.message ?? {};
-    if (e.type === "message" && typeof e.id === "string") messageBodyFp.set(e.id, fp({ ...m, content: stripThinkingSignatures(m.content) }));
+    if (e.type === "message" && typeof e.id === "string") messageBodies.set(e.id, m);
     const c = m.content;
     // 折叠图（带 foldedFrom）不算：它已经变成一行文字，不会再进请求。
     const empty = isEmptyContent(c);
@@ -601,12 +608,21 @@ export function measure(lines) {
   }
   return {
     n: lines.length, bad, users, asst, last, ids: ids.size, idSet: ids, adjacentUsers, sig, sigIds, thinkBlocks,
-    messageBodyFp,
+    messageBodyFp: {
+      get(id) {
+        if (!bodyFpCache.has(id)) {
+          const body = messageBodies.get(id);
+          if (body === undefined) return undefined;
+          bodyFpCache.set(id, fp({ ...body, content: stripThinkingSignatures(body.content) }));
+        }
+        return bodyFpCache.get(id);
+      },
+    },
     // 链上未折叠的图片张数：判「这次请求会不会被上游 400 挡掉」用的就是它。
     chainImages: (() => {
       const onChain = new Set();
-      const es = lines.map((l) => { try { return JSON.parse(l); } catch { return null; } });
-      for (const idx of chainOf(es)) { const e = es[idx]; if (e && typeof e.id === "string") onChain.add(e.id); }
+      // 复用首遍的解析结果：原来这里把整份会话再 parse 一遍（含 base64 图片时是两倍字节量）。
+      for (const idx of chainOf(parsed)) { const e = parsed[idx]; if (e && typeof e.id === "string") onChain.add(e.id); }
       return liveImages.filter((id) => onChain.has(id)).length;
     })(),
     orphan: parents.filter((p) => !ids.has(p)).length,
