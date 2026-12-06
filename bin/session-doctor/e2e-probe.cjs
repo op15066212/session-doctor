@@ -18,6 +18,8 @@ const OUT = path.join(__dirname, "out.json");
 const HEADFUL = process.env.E2E_HEADFUL === "1";
 
 const result = { res: {}, errors: [], console: [] };
+// 看门狗预算：主流程卡住时不再干等 90 秒（判据那边会杀进程且拿不到任何位置信息）。
+const WATCHDOG_MS = Number(process.env.E2E_WATCHDOG_MS || 45000);
 const write = () => {
 	try { fs.writeFileSync(OUT, JSON.stringify(result)); } catch { /* 写不出就算了 */ }
 };
@@ -28,6 +30,13 @@ app.whenReady().then(async () => {
 	// 于是 executeJavaScript 要等一帧才返回、读到的还是上一屏的 DOM：
 	// 探针看到「执行中 1/1」持续 15 秒，而埋点日志显示 apply 早在 13 秒前就返回了。
 	// 判据因此红在一片假象上（界面是对的，读数陈旧）。这不是界面 bug，是测具 bug。
+	// 卡住就自己退出并留下位置：判据只看到「没有写出结果」时，分不清是页面没加载、
+// 还是第 N 步等不到条件。watchdog 把 lastStep 写进同一份结果文件，退出码 1。
+	const watchdog = setTimeout(() => {
+		result.watchdog = "卡在 " + (result.lastStep || "启动/加载") + "（" + WATCHDOG_MS + " ms 未完成）";
+		write();
+		app.exit(1);
+	}, WATCHDOG_MS);
 	const win = new BrowserWindow({ show: HEADFUL, width: 1400, height: 900, webPreferences: { backgroundThrottling: false } });
 	win.webContents.setBackgroundThrottling(false);
 	win.webContents.on("console-message", (...a) => {
@@ -90,7 +99,11 @@ app.whenReady().then(async () => {
 			warnMsg: (q('#warnMsg') ? q('#warnMsg').textContent : '').slice(0, 60),
 			dotCls: (q('#scanDot') ? q('#scanDot').className : ''),
 			errs: (window.__errs || []).slice(0, 5),
-			log: (q('#log') ? q('#log').textContent : '').slice(0, 800),
+			// 日志要分两份读：判「累加」看开头，判「执行结果」看**尾部**。
+			// 反例（2026-12-06 实测）：原来只有 slice(0,800)，真执行那行在末尾被截掉，
+			// 于是一次成功的写盘被判成「没有 ✓ 完成」—— 测具把成功读成了失败。
+			log: (q('#log') ? q('#log').textContent : '').slice(0, 4000),
+			logTail: (q('#log') ? q('#log').textContent : '').slice(-1500),
 			logLines: document.querySelectorAll('#log > div').length,
 			dlgText: q('.dlg') ? q('.dlg').textContent.slice(0, 120) : null,
 			actIds: Array.from(document.querySelectorAll(".toolbar.kinds input")).map((i) => i.id).join(",").slice(0, 260),
@@ -120,10 +133,15 @@ app.whenReady().then(async () => {
 	const stepErrors = [];
 	const stepMs = {};
 	const step = async (label, code) => {
+		result.lastStep = label;
 		const t0 = Date.now();
 		try { return await js(code); }
 		catch (e) { stepErrors.push(label + " → " + String(e && e.message ? e.message : e)); return null; }
-		finally { stepMs[label] = (stepMs[label] || 0) + (Date.now() - t0); }
+		finally {
+			stepMs[label] = (stepMs[label] || 0) + (Date.now() - t0);
+			// 每步都落盘（结果文件几十 KB）：卡在中途也能读出最后一步，而不是「没写出结果」。
+			write();
+		}
 	};
 	// 页面里先 JSON.stringify 再返回：executeJavaScript 的返回值要结构化克隆，
 	// 对象里但凡混进 DOM 节点或函数就报「An object could not be cloned」，
@@ -280,6 +298,9 @@ app.whenReady().then(async () => {
 		await wait(500);
 		result.res.backAllTwice = await read();
 
+		// 先记下真实 /apply 的响应体：界面失败时只显示一句 reason，判据要说得清是哪一条红。
+		// 2026-12-06 实测「结构判据不通过」时日志只截到 90 字，根因看不见。
+		await step("hookApply", "(() => { window.__applyLog = []; const of = window.fetch; window.fetch = async (u, o) => { const r = await of(u, o); if (String(u).indexOf(String.fromCharCode(47,97,112,112,108,121)) >= 0) { try { window.__applyLog.push(await r.clone().text()); } catch (e) {} } return r; }; return null; })()");
 		// ⑦ 真执行（沙箱副本上写盘）：勾可删 → 执行 → 确认 → 等 idle。
 		await step("pickRemoveAll", "(() => { const b = document.querySelector('#pickAct-remove'); if (b) b.click(); return null; })()");
 		await wait(400);
@@ -291,6 +312,7 @@ app.whenReady().then(async () => {
 		result.res.afterRealApply = await waitIdle();
 		await wait(800);
 		result.res.afterRealApplySettled = await read();
+	result.res.applyRealRaw = await step("readApplyRaw", "JSON.stringify(window.__applyLog || [])");
 
 		// ⑧ 执行完再执行一次：已经没有勾选，按钮必须禁用，且不发请求。
 		await step("applyAgainNoPick", "(() => { const b = document.querySelector('#btnApply'); if (b && !b.disabled) b.click(); return null; })()");
@@ -340,10 +362,12 @@ app.whenReady().then(async () => {
 
 	result.stepMs = stepMs;
 	result.slowSteps = Object.entries(stepMs).filter(([, ms]) => ms > 400).map(([k, ms]) => k + " " + Math.round(ms) + "ms");
+	clearTimeout(watchdog);
 	write();
 	app.quit();
 }).catch((e) => {
 	result.fatal = String(e && e.stack ? e.stack : e);
+	clearTimeout(watchdog);
 	write();
 	app.quit();
 });

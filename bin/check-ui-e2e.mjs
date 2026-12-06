@@ -13,6 +13,7 @@
  *   --headful 显示窗口（调试用）
  */
 import { spawn } from "node:child_process";
+import { findElectron } from "./lib/electron-env.mjs";
 import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync, statSync, copyFileSync } from "node:fs";
 import { dirname, join, basename } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,44 +26,21 @@ import { createRequire } from "node:module";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const HEADFUL = process.argv.includes("--headful");
 
-/** 找 Electron：环境变量 → PiDeck 自带 → node 能解析的包。与 launch.mjs 同一套顺序。 */
-function findElectron() {
-	const env = process.env.SESSION_DOCTOR_ELECTRON;
-	if (env && existsSync(env)) return env;
-	const exe = process.platform === "win32" ? "electron.exe" : "electron";
 
-	// 不写死任何用户名路径：从当前用户的 home 推导（换机器、换用户名都跟着走）。
-	const home = homedir();
-	const candidates = [
-		// 本工具自己的 vendor（setup-electron.mjs 会建目录联接指过来）
-		join(HERE, "..", "tools", "session-doctor-desktop", "vendor", "electron", exe),
-		// PiDeck 装的 Electron（在用户目录下，不是某个人的绝对路径）
-		join(home, "AppData", "Local", "Programs", "PiDeck", "resources", "app.asar.unpacked", "node_modules", "electron", "dist", exe),
-		join(home, "AppData", "Roaming", "npm", "node_modules", "electron", "dist", exe),
-	];
-	for (const p of candidates) if (existsSync(p)) return p;
-
-	// node 能解析到 electron 包就用它
-	try {
-		const require = createRequire(import.meta.url);
-		const resolved = require("electron");
-		if (typeof resolved === "string" && existsSync(resolved)) return resolved;
-	} catch { /* 没装就是没装 */ }
-	return null;
-}
 
 // 探针是独立文件（bin/session-doctor/e2e-probe.cjs）：嵌在字符串里要转义模板反引号，
 // 第一次写就生成了一份语法坏的内容，Electron 直接 exit -1 且无任何输出（2026-11-25 实测）。
 // 独立文件能被 node --check 直接验证。
 const PROBE_SRC = fileURLToPath(new URL("./session-doctor/e2e-probe.cjs", import.meta.url));
 
-const electron = findElectron();
-if (!electron) {
-	// rc=2 是「环境缺失」，不是「通过」。此前这里是 exit(0)，于是总闸把这条显示成
-	// 绿色 —— 判据一天没真跑过，而报告说它绿。装好后必须真跑；没装就要看得见。
-	console.error("跳过（rc=2 环境缺失）：本机没找到 Electron（装一个或设 SESSION_DOCTOR_ELECTRON）。");
+// rc=2 是「环境缺失 / 环境不对」，不是「通过」：此前这里是 exit(0)，总闸把没跑过的判据显示成绿色。
+const found = findElectron();
+if (!found.exe) {
+	// 两种情形分开报：缺运行时 vs 把打包应用当运行时（后者更贵——探针一行都不会执行）。
+	console.error("跳过（rc=2 " + (found.bundled ? "环境不对" : "环境缺失") + "）：" + found.reason);
 	process.exit(2);
 }
+const electron = found.exe;
 
 // 探针目录
 // 不放 os.tmpdir()：Windows 上它是 8.3 短路径（C:\Users\150662~1\...），
@@ -417,8 +395,25 @@ t("全不选连点两次归零",
 }
 
 {
-	const log = String(res.afterRealApplySettled.log || "");
-	const iDone = log.indexOf("✓ 完成");
+	// 执行结果在日志**尾部**：读 logTail，否则长日志会把「✓ 完成」挤出视野。
+	const log = String(res.afterRealApplySettled.logTail || res.afterRealApplySettled.log || "");
+	// 界面的成功行是「✓ 执行完成」；只找「✓ 完成」会永远 -1，把成功读成失败（2026-12-06 实测）。
+	const iDone = log.indexOf("✓ 执行完成");
+	// 真实 /apply 的响应体：失败时把它读出来，判据才能说清是哪条结构检查红了。
+	// 反例（2026-12-06 实测）：只有「结构判据不通过」一句，日志又被截到 90 字，根因看不见。
+	{
+		let reds = [];
+		try {
+			for (const body of JSON.parse(res.applyRealRaw || "[]")) {
+				const j = JSON.parse(body);
+				if (j.ok) continue;
+				const failed = (j.checks || []).filter((c) => c && c[1] === false);
+				if (!failed.length) reds.push("ok=false: " + (j.reason || "无 reason"));
+				for (const c of failed) reds.push(c[0] + " [" + String(c[2]).slice(0, 120) + "]");
+			}
+		} catch (e) { reds = ["响应读不出：" + e.message]; }
+		t("真实 /apply 无红项", reds.length === 0, reds.slice(0, 3).join(" | ") || "无");
+	}
 	t("真执行写盘成功", iDone >= 0, log.slice(0, 120));
 	// 日志是累加的（2026-11-26 用户要求「日志一直累加才对」），「扫描完成」会出现多次；
 	// 判的是「执行结果之后紧跟着有一次重扫」，而不是「全局第一次扫描完成在它后面」。

@@ -29,7 +29,11 @@ async function request(path, init) {
 			return { ok: false, error: detail };
 		}
 		const data = await res.json();
-		if (data && data.ok === false) return { ok: false, error: data.reason || "执行被拒绝", data };
+		// 业务拒绝（HTTP 200 + ok:false）与传输失败是**两种形状**，不能压成一个：
+		// 拒绝带 reason 与 checks（界面要逐条列出哪条判据红了），传输失败只有一句话。
+		// 压成一个 ok:false 时，界面里「✕ 拒绝」那条分支永远不可达 —— 2026-12-06 实测：
+		// 一次响应 checks 全 true 的执行，被界面上更早的失败行误导成「✕ 失败」。
+		if (data && data.ok === false) return { ok: true, data };
 		return { ok: true, data };
 	} catch (error) {
 		const msg = error?.name === "AbortError"
