@@ -4,6 +4,12 @@
 勾选后一键清理。判定与执行全部走 `../../bin/lib/session-fix.mjs` —— 与命令行版
 `prune-session.mjs` / `fold-session.mjs` 同一套规则，一处可写。
 
+三条先说清：
+
+- 扫描只读：不点「执行」一个文件都不动。
+- 每个文件整份备份到 `.session-backups/<时间戳>/` 之后才写。
+- 判定与命令行版共用 `../../bin/lib/session-fix.mjs`，规则只有一处。
+
 ## 双击哪个
 
 | 文件 | 用途 |
@@ -65,7 +71,7 @@ set SESSION_DOCTOR_ELECTRON=C:/some/electron/electron.exe
 
 底部三个勾选按钮（全部可删 / 全部可折 / 全不选），右下「执行」。执行前弹确认，写明将改几个
 文件、删几条、折几块、省多少；执行时每个文件整份备份到 `.session-backups/<时间戳>/`，
-结构判据不通过就拒绝写盘并列出哪一条没过。
+结构判据（判断对错的依据）不通过就拒绝写盘并列出哪一条没过。
 
 ## 判据
 
