@@ -16,7 +16,7 @@ node ~/.config/magpie/library/skills/plain-chinese/verify.js <文件> --doc-term
 
 `bin/session-doctor/vendor/` 下是第三方许可与声明，改了会让许可失真。
 
-- `NOTICE.md` 里有 `MIT`、`CDN`、`ESM`、`JSX` 这些缩写，那是原文的一部分。
+- `bin/session-doctor/vendor/NOTICE.md` 里有 `MIT`、`CDN`、`ESM`、`JSX` 这些缩写，那是原文的一部分。
 - 原文里的措辞即使不像我们的白话，也不重写。
 - 需要解释时，在本文件里说明，不改原文。
 

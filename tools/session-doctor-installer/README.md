@@ -16,7 +16,7 @@ node tools/session-doctor-installer/build-installer.mjs --layout
 
 构建依赖只装在打包目录，不进桌面应用的运行时。版本从根目录 `package.json` 读，构建器里不再写第二份版本号。
 
-需要一份完整 Electron dist，里面要有 `electron.exe` 和 `version`。可用 `SESSION_DOCTOR_ELECTRON_DIST` 指定目录。
+需要一份完整 Electron 发行目录，里面要有可执行程序 `electron.exe` 和版本文件 `version`。可用 `SESSION_DOCTOR_ELECTRON_DIST` 指定目录。
 
 不指定时依次看本工具自带的 vendor 与本机 PiDeck 开发目录。缺环境返回 2，不冒充成功。
 

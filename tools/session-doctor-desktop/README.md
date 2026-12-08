@@ -1,8 +1,9 @@
 # 会话医生 · 桌面版
 
 扫描本机所有 pi 会话，列出异常（空壳消息、重复快照、悬空编辑、超长块、重复图片），
-勾选后一键清理。判定与执行全部走 `../../bin/lib/session-fix.mjs` —— 与命令行版
-`prune-session.mjs` / `fold-session.mjs` 同一套规则，一处可写。
+勾选后一键清理。
+
+判定与执行全部走 `../../bin/lib/session-fix.mjs`，与命令行的 `bin/session-doctor.mjs`、`restore-thinking.mjs` 同一套规则，只写一处。
 
 三条先说清：
 

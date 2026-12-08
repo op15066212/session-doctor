@@ -5,7 +5,7 @@
 ## 三个自有项目的检查入口
 
 - `pi-escape-guard`：`npm run verify`，期望 rc=0（14 步，含 7 个 selftest）。
-- `pi-think-sentry`：`node scripts/gate.mjs`，期望 rc=0（18 步，含 9 个 selftest）。
+- `pi-think-sentry`：`npm run verify`（内部跑 `scripts/gate.mjs`），期望 rc=0（18 步，含 9 个 selftest）。
 - `session-doctor`：`node gate.mjs`，期望 rc=0（22 条）。
 - 两个 TypeScript 项目另有 `tsc --noEmit`，期望 rc=0。
 
@@ -15,7 +15,7 @@
 - 三个项目共 19 份自有 Markdown 全部通过。
 
 - `bin/session-doctor/vendor/` 下是第三方许可原文，一个字不改；范围见 `DOC-SCOPE.md`。
-- 文档里的数字、路径、命令都要能在盘上核对：`scripts/check-doc-accuracy.mjs`（escape、think 两处）与 `bin/check-scan-scope.mjs`（会话医生）。
+- 文档里的数字、路径、命令都要能在盘上核对：会话医生用 `bin/check-doc-paths.mjs`，两个插件用各自的 `npm run check:docs`。
 
 ## 形式化（Lean 4）
 
@@ -36,7 +36,7 @@
 ## 复用
 
 - 运行时依赖三个项目都是 0 个；需要的能力用成熟实现：preact + htm、TanStack virtual-core、electron-builder 的 portable 目标、`node:readline`、`node:crypto`。
-- 判断与理由见 `session-doctor/docs/reuse-decisions.md`。
+- 判断与理由见本仓的 `docs/reuse-decisions.md`。
 
 ## 边界
 
