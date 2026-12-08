@@ -24,13 +24,17 @@
 
 证明项：`node bin/check-scan-scope.mjs` 与 `node bin/check-runtime-deps.mjs`，各期望 rc=0。前者用超深目录和非会话目录做反例，后者核对 electron-builder 不进运行载荷。
 
-反例：把 500 文件上限改成无界、去掉虚拟化、或让打包依赖进入运行依赖，对应检查都应红。本轮只记录既有实现，不改扫描算法。
+反例：把 500 文件上限改成无界、去掉虚拟化、或让打包依赖进入运行依赖，对应检查都应红。
 
 ## 形式化验证（Lean 4）
 
 命题：本文件写的判定规则有可计算的模型，与代码同构的那一层由定理固定，不靠读注释相信。
 
-- 证明项：`cd C:/Users/15066212pp/.pi/agent/formal && lake build` → 期望 rc=0（实测 rc=0，7 个构建任务）。
-- 模型：`formal/Formal/BooleanLattice.lean`；定理：mu_sum_nil、mu_sum_all_false、mu_sum_nonempty、inversion_two_bits、inversion_three_bits。
+- 证明项：`cd C:/Users/15066212pp/.pi/agent/formal && lake build` → 期望 rc=0。
+- 模型有两份：`formal/Formal/BooleanLattice.lean` 记布尔格的计数与反演；`formal/Formal/Session.lean` 记会话空壳判定。
+
+- 布尔格的定理：mu_sum_nil、mu_sum_all_false、mu_sum_nonempty、inversion_two_bits、inversion_three_bits。
+
+- 会话判定的定理：shell_implies、not_shell_of_tokens、not_shell_of_protected、not_shell_of_user、shell_of_all。
 - 反例：把阈值比较改成相反方向、或换一种计数办法，对应定理不再成立，文件内已列出。
 - 边界：形式化覆盖判定模型（计数、阈值、容斥），不覆盖整仓语义；实现与模型的一致性由本仓测试与总检查支撑。
