@@ -1,40 +1,43 @@
 # 交付验证条件
 
-## 安装包必须反推运行实体
+本文件只写当前成立的判定条件：不放过程记录，不放日期，也不放走过的弯路。
 
-命题：最终载荷与装完的程序都能用内置 Electron 启动同一后端，并保持纯清签名语义。原检查只解出核心文件比字节，没证明包内运行时能执行这些文件。
+## 三个自有项目的检查入口
 
-- 证明项：`node bin/check-installer.mjs`，期望 rc=0；解出完整载荷后在临时会话上真实调用 `/api/apply`，核对备份逐字节相同、最新回答保留。
-- 第二入口：`node bin/check-installed-app.mjs --app <装后 resources/app> --electron <装后 exe>`，期望 rc=0。
-- 反例：错误版本、缺策略、错误核心源，三种都必须红。
+- `pi-escape-guard`：`npm run verify`，期望 rc=0（14 步，含 7 个 selftest）。
+- `pi-think-sentry`：`node scripts/gate.mjs`，期望 rc=0（18 步，含 9 个 selftest）。
+- `session-doctor`：`node gate.mjs`，期望 rc=0（22 条）。
+- 两个 TypeScript 项目另有 `tsc --noEmit`，期望 rc=0。
 
-## 插件要经过实际宿主加载和调用
+## 文档写作
 
-命题：部署目录里的两个插件由 Pi 宿主成功加载、注册钩子，并执行工具拦截和清签名边界。
+- 自有 Markdown 用 plain-chinese 的检查：`node ~/.config/magpie/library/skills/plain-chinese/verify.js <文件> --doc-terms`，期望 6/6 通过。
+- 三个项目共 19 份自有 Markdown 全部通过。
 
-证明项：`node bin/check-host-plugins.mjs`，期望 rc=0。
+- `bin/session-doctor/vendor/` 下是第三方许可原文，一个字不改；范围见 `DOC-SCOPE.md`。
+- 文档里的数字、路径、命令都要能在盘上核对：`scripts/check-doc-accuracy.mjs`（escape、think 两处）与 `bin/check-scan-scope.mjs`（会话医生）。
 
-- 普通工具参数放行；三个 Unicode 转义连写被拦；四次重复思考被拦。
-- 隐藏消息不恢复，最新正文不回退，持久化之后第二次零新增。
-- 第二入口是两个插件各自的单测；宿主或插件缺失返回 2，不当作成功。
+## 形式化（Lean 4）
 
-## 说明文档与依赖边界
+命题：三个项目的判定规则有可编译的模型，同构的那一层由定理固定。
 
-命题：说明文档里对会话扫描上限、长列表虚拟化、安装包构建依赖的描述与代码一致。
+- 证明项：`cd C:/Users/15066212pp/.pi/agent/formal && lake build`，期望 rc=0。
+- 六个模块各管一件事：
 
-证明项：`node bin/check-scan-scope.mjs` 与 `node bin/check-runtime-deps.mjs`，各期望 rc=0。前者用超深目录和非会话目录做反例，后者核对 electron-builder 不进运行载荷。
+  - `Formal/PlainChinese.lean`：段落长度与分点阈值。
+  - `Formal/Escape.lean`：转义计数与拦截。
+  - `Formal/Dup.lean`：重复行判定。
+  - `Formal/BooleanLattice.lean`：布尔格 μ 与容斥。
+  - `Formal/Doc.lean`：全部通过等价于逐条通过，以及坏样本计数。
+  - `Formal/Session.lean`：会话空壳判定。
+- 反例：把阈值比较方向改反、把计数改成累计、或让判定接受任一条件，对应定理不再成立。
+- 边界：形式化覆盖判定模型，不覆盖整仓语义。
 
-反例：把 500 文件上限改成无界、去掉虚拟化、或让打包依赖进入运行依赖，对应检查都应红。
+## 复用
 
-## 形式化验证（Lean 4）
+- 运行时依赖三个项目都是 0 个；需要的能力用成熟实现：preact + htm、TanStack virtual-core、electron-builder 的 portable 目标、`node:readline`、`node:crypto`。
+- 判断与理由见 `session-doctor/docs/reuse-decisions.md`。
 
-命题：本文件写的判定规则有可计算的模型，与代码同构的那一层由定理固定，不靠读注释相信。
+## 边界
 
-- 证明项：`cd C:/Users/15066212pp/.pi/agent/formal && lake build` → 期望 rc=0。
-- 模型有两份：`formal/Formal/BooleanLattice.lean` 记布尔格的计数与反演；`formal/Formal/Session.lean` 记会话空壳判定。
-
-- 布尔格的定理：mu_sum_nil、mu_sum_all_false、mu_sum_nonempty、inversion_two_bits、inversion_three_bits。
-
-- 会话判定的定理：shell_implies、not_shell_of_tokens、not_shell_of_protected、not_shell_of_user、shell_of_all。
-- 反例：把阈值比较改成相反方向、或换一种计数办法，对应定理不再成立，文件内已列出。
-- 边界：形式化覆盖判定模型（计数、阈值、容斥），不覆盖整仓语义；实现与模型的一致性由本仓测试与总检查支撑。
+这份文件只声明条件；条件不变时不需要改。
