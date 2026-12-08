@@ -257,6 +257,7 @@ export function buildIndexes(entries, o) {
   // entry 下标相同，只按 entry 判会把第 2 张当成首次出现而漏报。
   // 边界样本挡着这条：check-anomaly-samples.mjs 的「dup-image 边界」两条。
   const firstImageAt = new Map();
+  const imageFirstAt = new Map();
   for (let i = 0; i < entries.length; i += 1) {
     const c = entries[i]?.message?.content;
     if (!Array.isArray(c)) continue;
@@ -264,10 +265,13 @@ export function buildIndexes(entries, o) {
       const b = c[k];
       if (!b || b.type !== "image" || typeof b.data !== "string" || b.foldedFrom !== undefined) continue;
       const h = createHash("md5").update(b.data).digest("hex");
-      if (!firstImageAt.has(h)) firstImageAt.set(h, i + ":" + k);
+      const key = i + ":" + k;
+      const first = firstImageAt.get(h) ?? key; // 首份位置，查不到就认定自己
+      imageFirstAt.set(key, first);
+      if (!firstImageAt.has(h)) firstImageAt.set(h, key);
     }
   }
-  return { cut: cutoffIndex(entries, o.keepTurns), ids, entryById, lastEditIdx, lastSystem, deadCalls, assistantsByParent, firstImageAt, compactionProtectedIds };
+  return { cut: cutoffIndex(entries, o.keepTurns), ids, entryById, lastEditIdx, lastSystem, deadCalls, assistantsByParent, firstImageAt, imageFirstAt, compactionProtectedIds };
 }
 
 export function findAnomalies(entries, opts = {}) {
@@ -287,7 +291,7 @@ export function findAnomalies(entries, opts = {}) {
  * 若某个样本从绿变红，说明这两段之间还有没搬干净的共享状态。
  */
 export function judgeEntries(entries, o, idx) {
-  const { ids, entryById, lastEditIdx, lastSystem, deadCalls, assistantsByParent, firstImageAt, compactionProtectedIds, cut } = idx;
+  const { ids, entryById, lastEditIdx, lastSystem, deadCalls, assistantsByParent, imageFirstAt, compactionProtectedIds, cut } = idx;
   const out = [];
   for (let i = 0; i < entries.length; i += 1) {
     const e = entries[i];
@@ -409,9 +413,8 @@ export function judgeEntries(entries, o, idx) {
       // 1×1 PNG，于是它们互相成了「重复」，下一次扫描又会报一遍——处理动作自己制造了
       // 下一轮的处理对象，与 pi-think-sentry 那个越清越多的 bug 同形。用 foldedFrom 认出来。
       if (b.type === "image" && typeof b.data === "string" && o.foldImages !== "none" && b.foldedFrom === undefined) {
-        const h = createHash("md5").update(b.data).digest("hex");
-        // 只读：不是首次出现的那个 (entry, block) 就是重复。
-        const isDup = firstImageAt.get(h) !== i + ":" + k;
+        // 只读：查预先算好的表，不对图片内容重复求哈希（大图会话里这一句是热点）。
+        const isDup = imageFirstAt.get(i + ":" + k) !== i + ":" + k;
         if (o.foldImages === "all" || isDup) {
           out.push({
             entry: i, block: k, kind: KIND.DUP_IMAGE, bytes: b.data.length,
