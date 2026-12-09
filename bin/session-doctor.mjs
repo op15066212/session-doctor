@@ -34,6 +34,7 @@ import { fileURLToPath } from "node:url";
 import { exec } from "node:child_process";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
+import { answerSet } from './lib/three-layer.mjs';
 import { readSession, findAnomalies, applyChosen, applyFold, measure, verify, writeWithBackup, CLEANABLE, DEFAULTS, applyRelink, applyClean, pruneBackups, sessionFileRevision, assertSessionRevision } from "./lib/session-fix.mjs";
 
 const args = process.argv.slice(2);
@@ -315,8 +316,15 @@ export function createDoctorServer() {
 				return;
 			}
 			const changed = rl.relinked > 0 || cl.cleaned > 0 || fold.folded > 0 || rm.removed > 0 || rm.stripped > 0 || rm.rewired > 0 || rm.usersMerged > 0 || rm.asstRemoved > 0 || rm.cascadedEdits > 0 || rm.editsRevoked > 0 || rm.thinkRemoved > 0;
-			if (!changed) {
-				json(200, { ok: false, reason: rl.skipped ? "选中的断链没有可验证修复来源，未写盘" : "选中的异常没有可执行修复，未写盘", relinkSkipped: rl.skipped, relinkSkipReasons: rl.skipReasons, checks: v.checks });
+			const writeVerdict = answerSet(
+				{ changed, relinkSkipped: rl.skipped },
+				[
+					{ id: "no-change", when: (x) => !x.changed && !x.relinkSkipped, why: "选中的异常没有可执行修复，未写盘" },
+					{ id: "relink-skipped", when: (x) => !x.changed && x.relinkSkipped, why: "选中的断链没有可验证修复来源，未写盘" },
+				],
+			);
+			if (writeVerdict.verdict === "blocked") {
+				json(200, { ok: false, reason: writeVerdict.why, relinkSkipped: rl.skipped, relinkSkipReasons: rl.skipReasons, checks: v.checks });
 				return;
 			}
 			const stamp = new Date().toISOString().replace(/[:.]/g, "-");
