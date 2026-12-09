@@ -91,7 +91,7 @@ node bin/check-fix-source.mjs
 node tools/session-doctor-installer/build-installer.mjs
 ```
 
-退出码：`0` 全绿，`1` 有失败，`2` 环境缺失。总检查用 glob 发现 `bin/check-*.mjs`。
+退出码：`0` 全绿，`1` 有失败，`2` 环境缺失。总检查用 glob 发现 `bin/check-*.mjs`。实跑 `node gate.mjs` → 22 条判据全绿、rc=0。
 
 打包用 electron-builder 的 NSIS（Windows 安装包生成器）与本地 Electron 运行时；构建依赖的装法见[安装包文档](tools/session-doctor-installer/README.md)。
 
