@@ -27,6 +27,8 @@
 
 加一条拒绝理由只改规则表，不改流程。骨架的唯一编辑出处是 `C:/Users/15066212pp/projects/three-layer/three-layer.mjs`。
 
+许愿本身是元理论加元要求，不可退让：骨架里标 `meta: true` 的愿望不受预算与冲突约束，缺证伪条件时进 `pending` 留档而不被撤回。判据 `node --test projects/three-layer/meta-wish.test.mjs` 期望 4 条全过。
+
 ## 怎么复核
 
 上面每条都能在盘上打开：`bin/session-doctor/vendor/` 有库文件与许可证，`package.json` 写明三个前端库。

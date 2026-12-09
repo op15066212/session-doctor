@@ -8,9 +8,9 @@
 
 export const STAGE = Object.freeze({ OBSERVE: 'observe', DECIDE: 'decide', ACT: 'act', REVIEW: 'review' });
 
-export function wish({ id, goal, falsifier, cost = 0, priority = 0, conflicts = [] }) {
+export function wish({ id, goal, falsifier, cost = 0, priority = 0, conflicts = [], meta = false }) {
   if (typeof id !== 'string' || id === '') throw new Error('wish 需要非空 id');
-  return { id, goal, falsifier, cost, priority, conflicts: conflicts.slice() };
+  return { id, goal, falsifier, cost, priority, conflicts: conflicts.slice(), meta: meta === true };
 }
 
 export function hasWitness(falsifier) {
@@ -37,15 +37,21 @@ export function answerSet(item, rules = []) {
 export function commit(wishes, { budget = Infinity } = {}) {
   const committed = [];
   const retracted = [];
+  const pending = [];
   const order = wishes.slice().sort((a, b) => b.priority - a.priority || (a.id < b.id ? -1 : 1));
   for (const w of order) {
+    if (w.meta === true) {
+      if (hasWitness(w.falsifier)) committed.push(w);
+      else pending.push({ id: w.id, why: '元愿望没有证伪条件，留在议程上' });
+      continue;
+    }
     if (!hasWitness(w.falsifier)) { retracted.push({ id: w.id, why: '没有证伪条件' }); continue; }
     if (w.cost > budget) { retracted.push({ id: w.id, why: '成本 ' + w.cost + ' 超过预算 ' + budget }); continue; }
     const clash = committed.find((c) => c.conflicts.includes(w.id) || w.conflicts.includes(c.id));
     if (clash) { retracted.push({ id: w.id, why: '与已承诺的 ' + clash.id + ' 冲突' }); continue; }
     committed.push(w);
   }
-  return { committed, retracted };
+  return { committed, retracted, pending };
 }
 
 export function runStages(stages, initial = {}, { resumeFrom = null } = {}) {

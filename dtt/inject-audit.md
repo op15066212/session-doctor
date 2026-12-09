@@ -30,7 +30,7 @@
 命题：三个项目的判定规则有可编译的模型，同构的那一层由定理固定。
 
 - 证明项：`cd C:/Users/15066212pp/.pi/agent/formal && lake build`，期望 rc=0。
-- 六个模块各管一件事：
+- 七个模块各管一件事：
 
   - `Formal/PlainChinese.lean`：段落与分点阈值。
   - `Formal/Escape.lean`：转义计数与拦截。
@@ -38,6 +38,7 @@
   - `Formal/BooleanLattice.lean`：布尔格 μ 与容斥。
   - `Formal/Doc.lean`：全部通过等价于逐条通过。
   - `Formal/Session.lean`：会话空壳判定。
+  - `Formal/Wish.lean`：许愿升承诺的三道门，以及元愿望不可退让（缺证据记待定，预算与冲突管不到它）。
 - 反例：把阈值比较方向改反、把计数改成累计、或让判定接受任一条件，对应定理不再成立。
 - 边界：形式化覆盖判定模型，不覆盖整仓语义。
 
