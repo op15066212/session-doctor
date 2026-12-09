@@ -21,6 +21,12 @@
 - `escape-string-regexp`：它转义正则里的特殊字符，和「检测连续的转义序列」不是一回事。
 - `jsonlint`：它是校验工具，不做流式读取；逐行读用 node:readline 就够。
 
+## 执行层：三层骨架
+
+写盘前的拒绝不再是散落的 if，而是两条规则过一次裁决（`bin/lib/three-layer.mjs` 的 `answerSet`）：无可执行修复、断链不可验。
+
+加一条拒绝理由只改规则表，不改流程。骨架的唯一编辑出处是 `C:/Users/15066212pp/projects/three-layer/three-layer.mjs`。
+
 ## 怎么复核
 
 上面每条都能在盘上打开：`bin/session-doctor/vendor/` 有库文件与许可证，`package.json` 写明三个前端库。

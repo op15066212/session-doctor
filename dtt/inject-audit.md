@@ -2,20 +2,28 @@
 
 本文件只写当前成立的判定条件：不放过程记录，不放日期，也不放走过的弯路。
 
+## 元理论：宪法 + 执行层
+
+宪法是可废止推理与直觉主义：结论可被新证据推翻；没有本回合跑过的命令作证，不得声称完成。
+
+执行层是三层骨架，唯一编辑出处 `C:/Users/15066212pp/projects/three-layer/three-layer.mjs`：
+
+- 执行链管流程：观察→裁决→行动→复核，状态可导出、可从断点续跑。
+- 默认放行加例外阻断管取舍：命中规则才拒绝，理由写进返回。
+- 许愿到承诺管立项：没有证伪条件的愿望升不成承诺。
+
 ## 三个自有项目的检查入口
 
-- `pi-escape-guard`：`npm run verify`，期望 rc=0（14 步，含 7 个 selftest）。
-- `pi-think-sentry`：`npm run verify`（内部跑 `scripts/gate.mjs`），期望 rc=0（18 步，含 9 个 selftest）。
+- `pi-escape-guard`：`npm run verify`，期望 rc=0（16 步，含 8 个 selftest）；另 `tsc --noEmit` rc=0。
+- `pi-think-sentry`：`npm run verify`，期望 rc=0（20 步，含 10 个 selftest）；另 `tsc --noEmit` rc=0。
 - `session-doctor`：`node gate.mjs`，期望 rc=0（22 条）。
-- 两个 TypeScript 项目另有 `tsc --noEmit`，期望 rc=0。
+- 三处骨架是否一致：两个仓各有 `node scripts/check-three-layer.mjs`，期望 rc=0；`--selftest` 喂不存在的出处必须报红。
 
 ## 文档写作
 
 - 自有 Markdown 用 plain-chinese 的检查：`node ~/.config/magpie/library/skills/plain-chinese/verify.js <文件> --doc-terms`，期望 6/6 通过。
-- 三个项目共 19 份自有 Markdown 全部通过。
-
 - `bin/session-doctor/vendor/` 下是第三方许可原文，一个字不改；范围见 `DOC-SCOPE.md`。
-- 文档里的数字、路径、命令都要能在盘上核对：会话医生用 `bin/check-doc-paths.mjs`，两个插件用各自的 `npm run check:docs`。
+- 文档里的路径、命令要能在盘上核对：会话医生用 `bin/check-doc-paths.mjs`，两个插件用各自的 `npm run check:docs`。
 
 ## 形式化（Lean 4）
 
@@ -24,11 +32,11 @@
 - 证明项：`cd C:/Users/15066212pp/.pi/agent/formal && lake build`，期望 rc=0。
 - 六个模块各管一件事：
 
-  - `Formal/PlainChinese.lean`：段落长度与分点阈值。
+  - `Formal/PlainChinese.lean`：段落与分点阈值。
   - `Formal/Escape.lean`：转义计数与拦截。
   - `Formal/Dup.lean`：重复行判定。
   - `Formal/BooleanLattice.lean`：布尔格 μ 与容斥。
-  - `Formal/Doc.lean`：全部通过等价于逐条通过，以及坏样本计数。
+  - `Formal/Doc.lean`：全部通过等价于逐条通过。
   - `Formal/Session.lean`：会话空壳判定。
 - 反例：把阈值比较方向改反、把计数改成累计、或让判定接受任一条件，对应定理不再成立。
 - 边界：形式化覆盖判定模型，不覆盖整仓语义。
