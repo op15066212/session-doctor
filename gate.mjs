@@ -28,6 +28,9 @@ const listOnly = argv.includes("--list");
 
 const SLOW = new Set(["check-ui-e2e.mjs"]);
 
+// 要起真实 Electron、解安装包的判据和别的判据抢 CPU 时会假红，必须独占跑。
+const EXCLUSIVE = new Set(["check-ui-e2e.mjs", "check-installer.mjs", "check-installed-app.mjs"]);
+
 
 /** 分类只看退出码：0 绿、1 红、2 及未知 跳过（环境缺失或对端没说清）。 */
 export function classify(results) {
@@ -93,8 +96,8 @@ for (const f of checks) {
 	}
 	queue.push(f);
 }
-const exclusive = queue.filter((f) => SLOW.has(f));
-const parallel = queue.filter((f) => !SLOW.has(f));
+const exclusive = queue.filter((f) => EXCLUSIVE.has(f));
+const parallel = queue.filter((f) => !EXCLUSIVE.has(f));
 for (let i = 0; i < parallel.length; i += CONCURRENCY) {
 	const batch = await Promise.all(parallel.slice(i, i + CONCURRENCY).map(runOne));
 	for (const r of batch) {
