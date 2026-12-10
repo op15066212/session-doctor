@@ -6,7 +6,7 @@
 
 唯一元理论是可废止推理的形式化（非单调 + TMS + Dung + AGM）：结论可被新证据推翻；没有本回合跑过的命令作证，不得声称完成。
 
-执行层是三层骨架，唯一编辑出处 `C:/Users/15066212pp/projects/three-layer/three-layer.mjs`：
+执行层是三层骨架，唯一编辑出处 `C:/Users/15066212pp/projects/pi-wish-three-layer/three-layer.mjs`：
 
 - 执行链管流程：观察→裁决→行动→复核，状态可导出、可从断点续跑。
 - 默认放行加例外阻断管取舍：命中规则才拒绝，理由写进返回。
