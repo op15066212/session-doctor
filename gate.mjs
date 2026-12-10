@@ -18,7 +18,7 @@
 import { readdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const BIN = join(HERE, "bin");
@@ -71,22 +71,50 @@ if (listOnly) {
 }
 
 const results = [];
+// 有界并发：判据之间互不依赖，串行跑等于把总时长加成一条线。
+// 并发度 3 是这台机器的折中——再高会和正在跑的前台进程抢 CPU。
+const CONCURRENCY = Math.max(1, Number(process.env.GATE_CONCURRENCY || 3));
+
+const runOne = (f) => new Promise((resolve) => {
+	const t0 = Date.now();
+	const p = spawn(process.execPath, [join(BIN, f)], { stdio: ["ignore", "pipe", "pipe"] });
+	let out = "";
+	p.stdout.on("data", (d) => { out += d; });
+	p.stderr.on("data", (d) => { out += d; });
+	p.on("close", (code) => resolve({ name: f, rc: code, out, secs: ((Date.now() - t0) / 1000).toFixed(1) }));
+});
+
+const queue = [];
 for (const f of checks) {
 	if (fast && SLOW.has(f)) {
 		results.push({ name: f, rc: 2, skipped: true });
 		console.log("skip  " + f);
 		continue;
 	}
-	const t0 = Date.now();
-	const r = spawnSync(process.execPath, [join(BIN, f)], { stdio: "pipe", encoding: "utf8" });
-	const secs = ((Date.now() - t0) / 1000).toFixed(1);
-	const rc = r.status;
-	results.push({ name: f, rc });
-	const mark = rc === 0 ? "ok   " : rc === 2 ? "env? " : "RED  ";
-	console.log(mark + f + "  " + secs + "s");
-	if (rc !== 0) {
-		const out = (r.stdout || "") + (r.stderr || "");
-		console.log(out.split("\n").slice(0, 25).map((l) => "      " + l).join("\n"));
+	queue.push(f);
+}
+const exclusive = queue.filter((f) => SLOW.has(f));
+const parallel = queue.filter((f) => !SLOW.has(f));
+for (let i = 0; i < parallel.length; i += CONCURRENCY) {
+	const batch = await Promise.all(parallel.slice(i, i + CONCURRENCY).map(runOne));
+	for (const r of batch) {
+		results.push({ name: r.name, rc: r.rc });
+		const mark = r.rc === 0 ? "ok   " : r.rc === 2 ? "env? " : "RED  ";
+		console.log(mark + r.name + "  " + r.secs + "s");
+		if (r.rc !== 0) {
+			console.log(r.out.split("\n").slice(0, 25).map((l) => "      " + l).join("\n"));
+		}
+	}
+}
+
+// 起真实 Electron 的判据独占跑：它和别的判据抢 CPU 时会假红。
+for (const f of exclusive) {
+	const r = await runOne(f);
+	results.push({ name: r.name, rc: r.rc });
+	const mark = r.rc === 0 ? "ok   " : r.rc === 2 ? "env? " : "RED  ";
+	console.log(mark + r.name + "  " + r.secs + "s");
+	if (r.rc !== 0) {
+		console.log(r.out.split("\n").slice(0, 25).map((l) => "      " + l).join("\n"));
 	}
 }
 
