@@ -26,11 +26,12 @@ export const SLIM = listPage("slim", "大体积清理", "按体积折");
 const MODES = [
 	{ id: "tools", label: "工具结果", kinds: ["big-toolcall"], why: "大工具的入参与输出折成头尾" },
 	{ id: "images", label: "图片", kinds: ["dup-image", "image-overflow"], why: "重复或超限的图换成一行占位" },
+	{ id: "text", label: "长正文", kinds: ["big-text"], why: "老轮次的长文本折成头尾（全库最大头）" },
 	{ id: "thinking", label: "思考", kinds: ["big-thinking"], why: "长思考折成头尾，正文结构不动" },
 ];
 
 /** 单例状态：三个开关。切页不重置 —— 人勾了再切回来，勾选还在。 */
-let picked = new Set(["tools", "images", "thinking"]);
+let picked = new Set(["tools", "images", "thinking", "text"]);
 export function modeState() { return picked; }
 export function toggleMode(id) {
 	picked = new Set(picked);
@@ -41,7 +42,7 @@ export function toggleMode(id) {
 export const SHAKE = {
 	id: "shake",
 	title: "整档瘦身",
-	sub: "工具/图片/思考",
+	sub: "工具·图·正文·思考",
 	kindsOf(modes) {
 		const out = [];
 		for (const m of MODES) if (modes.has(m.id)) out.push(...m.kinds);
@@ -58,7 +59,7 @@ export const SHAKE = {
 		const total = groups.filter((g) => picked.has(g.id)).reduce((n, g) => n + g.bytes, 0);
 		return html`
 			<div class="shake">
-				<p class="shake-h">三类合计可省 <b>${fmtMB(total)}</b>。只折叠，不删会话，不动最近 3 轮。${total ? "" : "（这一页只管工具结果/图片/思考；其它体积在「大体积清理」页。）"}</p>
+				<p class="shake-h">四类合计可省 <b>${fmtMB(total)}</b>。只折叠，不删会话，不动最近 3 轮。${total ? "" : "（这一页只管工具结果/图片/思考；其它体积在「大体积清理」页。）"}</p>
 				<ul class="shake-list">
 					${groups.map((g) => html`
 						<li class="shake-row" key=${g.id}>
