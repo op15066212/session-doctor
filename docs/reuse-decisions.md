@@ -27,7 +27,9 @@
 
 加一条拒绝理由只改规则表，不改流程。骨架的唯一编辑出处是 `C:/Users/15066212pp/projects/three-layer/three-layer.mjs`。
 
-许愿本身是元理论加元要求，不可退让：骨架里标 `meta: true` 的愿望不受预算与冲突约束，缺证伪条件时进 `pending` 留档而不被撤回。判据 `node --test projects/three-layer/meta-wish.test.mjs` 期望 4 条全过。
+意图层按可废止的意图推断（DII）：用户的勾选是关于目标的证据，不是目标本身。`interpret({ utterance, candidates })` 把勾选摊成候选修复，支持度最高且唯一者被选中；并列最高就不裁决，留在候选里等证据。结果带原话与规则名，所以每项修复都能追回它来自哪次勾选。
+
+许愿本身是元理论加元要求，不可退让：骨架里标 `meta: true` 的愿望永不进 `retracted`——缺证伪条件、超预算、或与更高优先级路线冲突时，都只落到 `pending` 留在议程上。判据 `node --test projects/three-layer/meta-wish.test.mjs` 期望 5 条全过。
 
 ## 怎么复核
 

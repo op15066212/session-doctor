@@ -34,22 +34,50 @@ export function answerSet(item, rules = []) {
   };
 }
 
+// 一句话是关于目标的证据，不是目标本身。interpret 把原话摊成候选解释，按选择规则挑一个：
+//   支持度更高者胜；并列最高 = 不裁决，全部留着等新证据。
+// 结果带着原话、规则名、每个候选的依据，所以任何承诺都能追回它来自哪句话；
+// 候选自己带证伪条件，新证据一到就能推翻当时的解释。
+export function interpret({ utterance, candidates = [] } = {}) {
+  if (typeof utterance !== 'string' || utterance === '') throw new Error('interpret 需要非空原话');
+  const ranked = candidates
+    .map((c, order) => ({ ...c, order }))
+    .sort((a, b) => (b.support ?? 0) - (a.support ?? 0) || a.order - b.order);
+  const top = ranked[0] || null;
+  const tied = top ? ranked.filter((c) => (c.support ?? 0) === (top.support ?? 0)) : [];
+  const chosen = !top ? null : tied.length > 1 ? null : top;
+  return {
+    utterance,
+    rule: 'support-max;tie-pending',
+    chosen,
+    alternatives: chosen ? ranked.slice(1) : ranked,
+    why: !top ? '没有候选解释' : chosen ? '支持度最高' : '支持度并列，不裁决',
+  };
+}
+
 export function commit(wishes, { budget = Infinity } = {}) {
   const committed = [];
   const retracted = [];
   const pending = [];
-  const order = wishes.slice().sort((a, b) => b.priority - a.priority || (a.id < b.id ? -1 : 1));
-  for (const w of order) {
-    if (w.meta === true) {
-      if (hasWitness(w.falsifier)) committed.push(w);
-      else pending.push({ id: w.id, why: '元愿望没有证伪条件，留在议程上' });
-      continue;
+  const order = [...wishes].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0) || a.id.localeCompare(b.id));
+  const eligible = order.filter((w) => {
+    const why = !hasWitness(w.falsifier) ? '没有证伪条件' : (w.cost ?? 0) > budget ? '超过预算' : '';
+    if (!why) return true;
+    (w.meta === true ? pending : retracted).push({ id: w.id, why });
+    return false;
+  });
+  for (const w of eligible) {
+    const rivals = eligible.filter((x) => x.id !== w.id &&
+      ((x.conflicts ?? []).includes(w.id) || (w.conflicts ?? []).includes(x.id)));
+    if (rivals.some((x) => (x.priority ?? 0) === (w.priority ?? 0))) {
+      pending.push({ id: w.id, why: '同级冲突未裁决' });
+    } else if (rivals.some((x) => (x.priority ?? 0) > (w.priority ?? 0))) {
+      (w.meta === true ? pending : retracted).push({ id: w.id, why: '有更高优先级的冲突路线' });
+    } else if (committed.length) {
+      pending.push({ id: w.id, why: '本次只执行一项；原要求仍保留' });
+    } else {
+      committed.push(w);
     }
-    if (!hasWitness(w.falsifier)) { retracted.push({ id: w.id, why: '没有证伪条件' }); continue; }
-    if (w.cost > budget) { retracted.push({ id: w.id, why: '成本 ' + w.cost + ' 超过预算 ' + budget }); continue; }
-    const clash = committed.find((c) => c.conflicts.includes(w.id) || w.conflicts.includes(c.id));
-    if (clash) { retracted.push({ id: w.id, why: '与已承诺的 ' + clash.id + ' 冲突' }); continue; }
-    committed.push(w);
   }
   return { committed, retracted, pending };
 }
