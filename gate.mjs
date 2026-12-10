@@ -76,7 +76,7 @@ if (listOnly) {
 const results = [];
 // 有界并发：判据之间互不依赖，串行跑等于把总时长加成一条线。
 // 并发度 3 是这台机器的折中——再高会和正在跑的前台进程抢 CPU。
-const CONCURRENCY = Math.max(1, Number(process.env.GATE_CONCURRENCY || 3));
+const CONCURRENCY = Math.max(1, Number(process.env.GATE_CONCURRENCY || 2));
 
 const runOne = (f) => new Promise((resolve) => {
 	const t0 = Date.now();

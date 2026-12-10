@@ -19,7 +19,7 @@ const html = htm.bind(h);
 const ROW = 34;
 
 /* ── 顶栏 ────────────────────────────────────────── */
-export function TopBar({ state, onScan, page, onSetPage }) {
+export function TopBar({ state, onScan, page, onSetPage, pages = [] }) {
 	const busy = state.phase === PHASE.SCAN || state.phase === PHASE.APPLY;
 	const label = state.phase === PHASE.SCAN ? "扫描中"
 		: state.phase === PHASE.APPLY ? "执行中"
@@ -33,10 +33,9 @@ export function TopBar({ state, onScan, page, onSetPage }) {
 				<p class="sub">扫描全部会话 · 出示异常 · 勾选执行 · 每次执行前整份备份</p>
 			</div>
 			<nav class="pages">
-				<button class=${page === "slim" ? "page" : "page on"} disabled=${busy}
-					onClick=${() => onSetPage && onSetPage("regular")}>常规清理<span>异常项</span></button>
-				<button class=${page === "slim" ? "page on" : "page"} disabled=${busy}
-					onClick=${() => onSetPage && onSetPage("slim")}>大体积清理<span>会话瘦身</span></button>
+				${pages.map((p) => html`
+					<button class=${page === p.id ? "page on" : "page"} disabled=${busy}
+						onClick=${() => onSetPage && onSetPage(p.id)}>${p.title}<span>${p.sub}</span></button>`)}
 			</nav>
 			<div class="spacer"></div>
 			<button id="btnScan" class="btn primary" disabled=${busy} onClick=${onScan}>

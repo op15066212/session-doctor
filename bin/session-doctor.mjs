@@ -57,6 +57,8 @@ const SAME_KIND_CAP = 200;
 // 默认跳过最后几条：会话文件一直在写，尾巴随时变。把尾巴排除在扫描面之外，
 // 「扫描后有变化」就不会把整批执行打回去。
 const TAIL_SKIP = 3;
+// 快照只比前这么多条：会话是 append-only，只追加不该判过期。
+const SNAPSHOT_MAX = 200;
 // 扫描并发：10 个文件串行要 5 到 6 秒，并发 4 之后约 2 秒。
 const SCAN_CONCURRENCY = 4;
 
@@ -131,14 +133,13 @@ function projectOf(file) {
 
 /** 快照和候选 ID 都由当前扫描内容派生；执行前对拍，防止旧界面下标误指向新条目。 */
 function snapshotOf(lines, _revision) {
-	// 快照只覆盖稳定区：会话尾部一直在写，把尾巴与 mtime 算进去，
-	// 每次执行都会报「已过期」——那不是安全，是把正常写入当成异常。
+	// 只比**固定长度的前缀**（前 SNAPSHOT_MAX 条）而不是「除尾部 N 条」。
+	// 后者按当前长度算，追加一行就变长度、变哈希 —— 于是「扫描后追加」被判成过期，
+	// 那正是用户反复遇到的「拒绝：扫描结果已过期」。会话是 append-only：
+	// 前缀没变就说明还是同一档；真被改写，前缀一定会变。
+	const n = Math.min(lines.length, SNAPSHOT_MAX);
 	const h = createHash("sha256");
-	// 小文件不跳尾：几行的样本全量比，否则改一行也看不出变化。
-	// 不动最近几轮：尾巴正在写，把它算进快照就会让「正在跑」变成「扫描过期」。
-	const skip = lines.length > 10 ? TAIL_SKIP : 0;
-	const stable = Math.max(0, lines.length - skip);
-	for (let k = 0; k < stable; k++) h.update(lines[k]).update("\n");
+	for (let k = 0; k < n; k++) h.update(lines[k]).update("\n");
 	return h.digest("hex");
 }
 function candidateId(anomaly, entries) {

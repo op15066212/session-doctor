@@ -9,6 +9,7 @@ import htm from "./vendor/htm.mjs";
 import { api } from "./api.js";
 import { PHASE, ALL, getState, currentPage, setPage, PAGE, setState, subscribe, togglePick, toggleAll, toggleActions, toggleKind, groupPicks, unavailablePicks } from "./store.js";
 import { fmtMB, fmtClock, shortName } from "./format.js";
+import { PAGES, pageById, modeState, toggleMode, SHAKE } from "./pages.js";
 import { TopBar, ErrorBar, WarnBar, StatusBar, Sidebar, Toolbar, RowList, LogPanel, Splitter, ConfirmDialog } from "./components.js";
 
 // 记住上次拖出来的分割位置：侧栏宽度、日志高度。读不到就用 CSS 默认值。
@@ -44,8 +45,16 @@ function repaint() {
 }
 
 function App({ state, ui }) {
+	const busy = state.phase === PHASE.SCAN || state.phase === PHASE.APPLY;
+	const pid = currentPage();
+	const page = pageById(pid);
+	const body = page.render({
+		state, ui, busy,
+		togglePick: (a, on) => togglePick(a.fileIdx, a, on),
+		onShake: { toggle: (id) => { toggleMode(id); setState({}); }, run: () => doShake(modeState()) },
+	});
 	return html`
-		<${TopBar} state=${state} onScan=${scan} page=${currentPage()} onSetPage=${setPage} />
+		<${TopBar} state=${state} onScan=${scan} page=${pid} onSetPage=${setPage} pages=${PAGES} />
 		<${ErrorBar} state=${state} onRetry=${scan} />
 		<${WarnBar} state=${state} />
 		<${StatusBar} state=${state} onOpenSlim=${() => setPage(PAGE.SLIM)} />
@@ -53,13 +62,13 @@ function App({ state, ui }) {
 			<${Sidebar} state=${state} onSelect=${selectFile} />
 			<${Splitter} dir="v" />
 			<section class="panel">
-				<${Toolbar} state=${state} onToggleAll=${toggleAll} onToggleActions=${toggleActions}
-				onToggleKind=${toggleKind} onApply=${askApply} />
-				<${RowList} key=${"cur:" + state.cur} state=${state} onToggle=${(a, on) => togglePick(a.fileIdx, a, on)} />
+				${pid === "shake" ? body : html`<${Toolbar} state=${state} onToggleAll=${toggleAll} onToggleActions=${toggleActions}
+					onToggleKind=${toggleKind} onApply=${askApply} />${body}`}
 			</section>
 		</main>
 		<${Splitter} dir="h" />
 		<${LogPanel} lines=${ui.log} />
+		<${ConfirmDialog}
 			<${ConfirmDialog}
 				open=${ui.asking}
 				title="确认执行？"
@@ -139,6 +148,27 @@ async function runScan(opts = {}) {	scanning = true;
 		// 只有最新那一次扫描才有权把锁放掉：老的那次放锁，会让第二次扫描的标志被清掉。
 		if (my === scanSeq) scanning = false;
 	}
+}
+
+/** 整档瘦身：对选中范围每个文件提交「按类全清」的聚合项，服务端自己重判定。 */
+async function doShake(modes) {
+	const kinds = SHAKE.kindsOf(modes);
+	if (!kinds.length || applying) return;
+	applying = true;
+	setState({ phase: PHASE.APPLY, progress: { done: 0, total: kinds.length, note: "整档瘦身中" } });
+	const st = getState();
+	const targets = st.cur === ALL ? st.files : [st.files[st.cur]].filter(Boolean);
+	let folded = 0, failed = 0;
+	for (const f of targets) {
+		const items = kinds.map((kind) => ({ kind, entry: -1, block: null, aggregate: true }));
+		const out = await api.apply(f.path, f.snapshot, items);
+		if (out.ok && out.data && out.data.ok) { folded += out.data.folded || 0; pushLog("已瘦身 " + shortName(f.name, 22) + "：" + (out.data.folded || 0) + " 块"); }
+		else { failed += 1; pushLog("瘦身失败 " + shortName(f.name, 22) + "：" + ((out.data && out.data.reason) || out.error || "未知原因")); }
+	}
+	applying = false;
+	setState({ phase: PHASE.IDLE, progress: null });
+	pushLog("整档瘦身完成：共 " + folded + " 块" + (failed ? "，" + failed + " 份失败" : ""));
+	await runScan({ silent: true });
 }
 
 function askApply() {

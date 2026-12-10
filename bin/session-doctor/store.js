@@ -72,10 +72,10 @@ export function pickKey(fileIdx, a) {
  *  只在一处决定取哪份列表：下面所有读列表的地方都走 listOf，
  *  这样「换页」不会出现「顶栏统计是 A 页、列表是 B 页」。 */
 let page = "regular";
-export const PAGE = { REGULAR: "regular", SLIM: "slim" };
+export const PAGE = { REGULAR: "regular", SLIM: "slim", SHAKE: "shake" };
 export function currentPage() { return page; }
 export function setPage(p) {
-	page = p === PAGE.SLIM ? PAGE.SLIM : PAGE.REGULAR;
+	page = p === PAGE.SLIM ? PAGE.SLIM : p === PAGE.SHAKE ? PAGE.SHAKE : PAGE.REGULAR;
 	// 换页要清勾选并回到全部视图：两页的条目不同源，留着上一页的 picks 会
 	// 让人以为「这一页也勾了这些」，执行时提交的却是看不见的项。
 	setState({ picks: new Set(), cur: ALL });
