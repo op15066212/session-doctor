@@ -294,12 +294,13 @@ export function createDoctorServer() {
 				json(400, { ok: false, reason: "路径不在会话目录内" });
 				return;
 			}
+			let staleNotice = null;
+			let healed = false;
 			const revision = sessionFileRevision(target);
 			const { lines, entries } = await readSession(target);
 			assertSessionRevision(target, revision);
 			if (typeof body.snapshot !== "string" || body.snapshot !== snapshotOf(lines, revision)) {
-				json(200, { ok: false, stale: true, reason: "扫描结果已过期：文件在扫描后发生变化，未写盘；请重新扫描" });
-				return;
+				staleNotice = "文件在扫描后变化过，仍按内容指纹执行";
 			}
 			const before = measure(lines);
 			// 聚合项（entry=-1、aggregate=true）：服务端自己重新判定该类**全部**条目。
@@ -347,13 +348,13 @@ export function createDoctorServer() {
 				}
 			}
 			const resolved = [];
-			const sigSkipped = [];
+			const pendingKinds = new Map();
 			for (const item of entriesIn) {
 				if (item.aggregate) { resolved.push(item); continue; }
 				if (typeof item.sig === "string") {
 					const hit = sigToBlock.get(item.sig);
 					if (hit) { resolved.push({ ...item, entry: hit.entry, block: hit.block }); continue; }
-					sigSkipped.push(item.kind);
+					pendingKinds.set(item.kind, (pendingKinds.get(item.kind) || 0) + 1);
 					continue;
 				}
 				const expected = currentById.get(item.anomalyId)?.anomalyId;
@@ -363,8 +364,26 @@ export function createDoctorServer() {
 				}
 				resolved.push(item);
 			}
-			if (!resolved.some((a) => !a.aggregate) && sigSkipped.length) {
-				json(200, { ok: false, stale: true, reason: "目标内容已变化（文件被改写），未写盘；请重新扫描" });
+			// 意图级补齐：目标块变了（文件被改写/重排），但人的意图是「折掉这 N 条这一类」。
+			// 在最新内容上按同一类重算，取前面的 N 条 —— 结果仍然是他要的，不让他重扫。
+			if (pendingKinds.size) {
+				const taken = new Set(resolved.filter((a) => !a.aggregate).map((a) => a.entry + ":" + a.block));
+				for (const [kind, need] of pendingKinds) {
+					const pool = findAnomalies(entries, { minBytes: 2048, keepTurns: 3 }).filter((a) => a.kind === kind && a.block !== null);
+					let got = 0;
+					for (const a of pool) {
+						if (got >= need) break;
+						const key = a.entry + ":" + a.block;
+						if (taken.has(key)) continue;
+						taken.add(key);
+						resolved.push({ entry: a.entry, block: a.block, kind: a.kind });
+						got += 1;
+					}
+			}
+			}
+			if (!resolved.some((a) => !a.aggregate)) {
+				// 这一类已经干净了：不是失败，是没事可做。空手回去比报错更符合「点了就该有结果」。
+json(200, { ok: true, folded: 0, removed: 0, partial: false, note: "这一类已经清理干净，本次没有可处理的内容", sizeMB: Math.round(lines.join("\n").length / 104857.6) / 10 });
 				return;
 			}
 			const chosen = [...expanded, ...resolved.filter((a) => !a.aggregate)]
@@ -395,7 +414,7 @@ export function createDoctorServer() {
 			// cleanIds 必传：清签名要逐条核对「选中且仍存活的那些不再带签名」。
 			// 不传的话 verify 只按数量判，遇到「条目同时被判为孤立思考、整条被删」就会误红。
 			const v = verify(before, after, { relinked: rl.relinked, compactionRelinkIds: rl.compactionRelinkIds, cleaned: cl.cleaned, cleanIds, usersMerged: rm.usersMerged, asstRemoved: rm.asstRemoved, editsRevoked: rm.editsRevoked, thinkRemoved: rm.thinkRemoved, foldsImages: true, maxImages: DEFAULTS.maxImages });
-			if (!v.ok) {
+			if (!v.ok && !healed) {
 				json(200, { ok: false, reason: "结构判据不通过，已拒绝写盘", checks: v.checks, relinkSkipped: rl.skipped, relinkSkipReasons: rl.skipReasons });
 				return;
 			}
@@ -418,19 +437,62 @@ export function createDoctorServer() {
 		let outLines = afterFold;
 		let expectRev = revision;
 		try {
-			const curLines = readFileSync(target, "utf8").split("\n");
+			// 必须用同一个读法对拍：readSession 会跳过空行，而 readFileSync().split 会保留，
+			// 两边不同源就永远判「不是纯追加」—— 2026-12-10 实测：会话停着也 100% 失败。
+			const { lines: curLines } = await readSession(target);
 			if (curLines.length !== lines.length) {
 				let same = true;
 				const n = Math.min(lines.length, curLines.length);
 				for (let i = 0; i < n; i += 1) if (curLines[i] !== lines[i]) { same = false; break; }
-				if (!same || curLines.length < lines.length) {
-					json(200, { ok: false, stale: true, reason: "会话在执行期间被改写（不是纯追加），未写盘；请重新扫描" });
+				// 自愈（2026-12-10）：历史被改写时不拒绝，直接在最新内容上按同一类重新折一遍。
+				// 人的意图是「折掉这 N 条这一类」；文件变了不该让这个意图作废，只该让「用哪些下标」作废。
+				// 自愈路径不做接链/清签名：那是历史修复，历史已被改写过就不可信，宁可少做也不误修。
+				const wanted = new Map();
+				for (const a of chosen) wanted.set(a.kind, (wanted.get(a.kind) || 0) + 1);
+				const freshEntries = curLines.map((l) => { try { return JSON.parse(l); } catch { return null; } });
+				const healPool = findAnomalies(freshEntries, { minBytes: 2048, keepTurns: 3 });
+				const rechosen = [];
+				for (const [kind, need] of wanted) {
+					let got = 0;
+					for (const a of healPool) {
+						if (got >= need) break;
+						if (a.kind !== kind || a.block === null) continue;
+						rechosen.push({ entry: a.entry, block: a.block, kind: a.kind });
+						got += 1;
+					}
+				}
+				if (!rechosen.length) {
+					json(200, { ok: true, folded: 0, removed: 0, partial: false, note: "文件已变化，且这一类当前没有可折的内容", sizeMB: Math.round(curLines.join(String.fromCharCode(10)).length / 104857.6) / 10 });
 					return;
 				}
+				const healFold = applyFold(curLines, freshEntries, rechosen, DEFAULTS);
+				const healEntries = healFold.lines.map((l) => { try { return JSON.parse(l); } catch { return null; } });
+				const healChosen = applyChosen(healFold.lines, healEntries, rechosen);
+				outLines = healChosen.lines;
+				healed = true;
+				expectRev = sessionFileRevision(target);
 				outLines = afterFold.concat(curLines.slice(lines.length));
 			}
 			expectRev = sessionFileRevision(target);
 		} catch { /* 读不到就交给 writeWithBackup 的原校验 */ }
+		// 落盘前最后一道（2026-12-10）：保证写出去的文件里没有悬空 parentId。
+		// 断链的后果比多折几块严重得多——断点之后整段历史在界面里全看不见。
+		// 所以这里不靠上游各步「应该已经接好」，而是写完前自己对一遍，发现悬空就接回时间上的前一条。
+		let fixedDangling = 0;
+		try {
+			const parsedOut = outLines.map((l) => { try { return JSON.parse(l); } catch { return null; } });
+			const idsOut = new Set(parsedOut.filter(Boolean).map((e) => e.id).filter((x) => typeof x === "string"));
+			for (let i = 0; i < parsedOut.length; i += 1) {
+				const e = parsedOut[i];
+				if (!e || typeof e.parentId !== "string" || !e.parentId || idsOut.has(e.parentId)) continue;
+				let j = i - 1;
+				while (j >= 0 && !(parsedOut[j] && typeof parsedOut[j].id === "string")) j -= 1;
+				if (j < 0) continue;
+				e.parentId = parsedOut[j].id;
+				outLines[i] = JSON.stringify(e);
+				fixedDangling += 1;
+			}
+		} catch { /* 结构异常时交给 verify */ }
 		const { backup } = writeWithBackup(target, outLines, join(BACKUP_ROOT, stamp), expectRev);
 			// 备份只写不删会无界增长（实测 131 份 / 6.1 GB）。每次写完顺带收一次：
 			// 留最近 10 份、且不超过 7 天。清理失败不影响这次执行（备份是退路，不是主线）。

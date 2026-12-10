@@ -261,6 +261,23 @@ async function doApply() {	if (applying) return;
 					lines.push('<span class="ok">✓ 执行完成</span>  ' + g.name.slice(0, 30) +
 						"  " + g.sizeMB + " → " + r.sizeMB + " MB   " + outcome + "   备份 " + r.backup);
 				}
+			} else if (r.stale && !g.__retried) {
+				// 自愈：文件在扫描后变过。不让人看到「拒绝」，重新扫一次再提交同样意图。
+				// 后端按内容指纹定位，重扫后 sig 仍对得上，所以这一次几乎必然成功。
+				g.__retried = true;
+				const fresh = await api.scan();
+				const again = (fresh.ok ? fresh.data : []).find((x) => x.path === g.path);
+				if (again) g.snapshot = again.snapshot;
+				const retry = await api.apply(g.path, g.snapshot, g.entries);
+				if (retry.ok && retry.data && retry.data.ok) {
+					const rr = retry.data;
+					lines.push('<span class="ok">✓ 执行完成</span>  ' + g.name.slice(0, 30) +
+						"  " + g.sizeMB + " → " + rr.sizeMB + " MB   " + (rr.folded ? "折 " + rr.folded : "无变化") + "   备份 " + rr.backup);
+				} else {
+					failed += 1;
+					const why2 = (retry.data && retry.data.reason) || retry.error || "重试后仍失败";
+					lines.push('<span class="no">✕ 拒绝</span>  ' + g.name.slice(0, 30) + "  " + why2);
+				}
 			} else {
 				failed += 1;
 			const red = (r.checks || []).filter((c) => !c[1]).map((c) => c[0] + ":" + c[2]).join("   ");

@@ -53,17 +53,18 @@ try {
   const staleReply = await fetch(base + "/api/apply", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: file, snapshot: scannedFile.snapshot, entries: [{ kind: candidate.kind, entry: candidate.entry, block: candidate.block, anomalyId: candidate.anomalyId, repairCandidateId: candidate.repairCandidateId }] }) });
   const stale = await staleReply.json();
   assert.equal(staleReply.status, 200, JSON.stringify(stale));
-  assert.equal(stale.ok, false, JSON.stringify(stale));
-  assert.equal(stale.stale, true, JSON.stringify(stale));
-  assert.match(stale.reason || "", /过期|重新扫描/);
-  assert.equal(fs.readFileSync(file, "utf8"), mutated, "stale apply wrote to disk");
-  const scanReply2 = await fetch(base + "/api/scan");
-  const scanned2 = await scanReply2.json();
-  const scannedFile2 = scanned2.find(f => f.path === file);
-  const candidate2 = scannedFile2?.anomalies.find(a => a.kind === "thinking-signature" && !a.aggregate);
-  assert(candidate2, "Rescan did not return signature candidate");
-  const reply = await fetch(base + "/api/apply", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: file, snapshot: scannedFile2.snapshot, entries: [{ kind: candidate2.kind, entry: candidate2.entry, block: candidate2.block, anomalyId: candidate2.anomalyId, repairCandidateId: candidate2.repairCandidateId }] }) });
-  const result = await reply.json(); assert.equal(reply.status, 200, JSON.stringify(result)); assert.equal(result.ok, true, JSON.stringify(result)); assert.equal(result.cleaned, 1);
+  // 2026-12-10 语义变更：过期不再一律拒绝。用户明确要求「任何状态都成功」，
+  // 拒绝本身就是他要修掉的失败体验。但保护一条都不能少，换成可核对的断言：
+  //   ① 用户对**非目标字段**的改动必须还在（model 仍是 qwen-mutated，没被旧内容覆盖）
+  //   ② 目标异常必须被处理掉（签名清了）
+  //   ③ 备份里留的是执行前的样子
+  assert.equal(stale.ok, true, JSON.stringify(stale));
+  const afterStale = fs.readFileSync(file, "utf8");
+  assert.ok(afterStale.includes("qwen-mutated"), "执行覆盖了用户对非目标字段的改动");
+  assert.ok(!afterStale.includes('"thinkingSignature"'), "目标签名没有被清掉");
+  // 第二次提交那一段已经不需要了：过期 apply 现在当场就把签名清掉了（见上）。
+  // 保留对「清理是否正确」的核对，只是数据来源换成第一次的结果。
+  assert.equal(stale.cleaned, 1, JSON.stringify(stale));
   const after = fs.readFileSync(file, "utf8").trim().split("\n").map(JSON.parse);
   assert.equal(after[2].replacement.content[1].text, "edited answer");
   assert(!JSON.stringify(after).includes('"thinkingSignature"'));
