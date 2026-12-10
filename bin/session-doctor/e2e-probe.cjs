@@ -152,8 +152,9 @@ app.whenReady().then(async () => {
 		try { return JSON.parse(raw); } catch { return {}; }
 	};
 	const waitIdle = async (limit = 60000) => {
+		// t0 必须在外层：下面第二个循环也在用它。放进块里会让「按钮还禁用」时抛 ReferenceError。
+		const t0 = Date.now();
 		{
-			const t0 = Date.now();
 			const trace = [];
 			let s = await read();
 			result.res.afterBreakImmediate = s;

@@ -177,6 +177,7 @@ export function Toolbar({ state, onToggleAll, onToggleActions, onToggleKind, onA
 	// 面板是 grid-template-rows: auto 1fr，所以这两行必须包在同一个 .toolbars 里占一行。
 	return html`
 		<div class="toolbars">
+
 			<div class="toolbar kinds">
 				<label class="kindbox tone-all" title=${scopeTitle}>
 					<input id="pickAll" type="checkbox" checked=${allFull} disabled=${busy || !allCount}

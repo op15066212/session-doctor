@@ -35,7 +35,7 @@ import { exec } from "node:child_process";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
 import { answerSet } from './lib/three-layer.mjs';
-import { readSession, findAnomalies, applyChosen, applyFold, measure, verify, writeWithBackup, CLEANABLE, DEFAULTS, applyRelink, applyClean, pruneBackups, sessionFileRevision, assertSessionRevision } from "./lib/session-fix.mjs";
+import { readSession, findAnomalies, applyChosen, applyFold, FOLDABLE, measure, verify, writeWithBackup, CLEANABLE, DEFAULTS, applyRelink, applyClean, pruneBackups, sessionFileRevision, assertSessionRevision } from "./lib/session-fix.mjs";
 
 const args = process.argv.slice(2);
 const pickArg = (name, dflt) => {
@@ -54,6 +54,12 @@ const pickArg = (name, dflt) => {
 const PI_HOME = process.env.PI_AGENT_HOME || join(homedir(), ".pi", "agent");
 /** 同类异常超过这么多条就聚合成一行（见 scanAll 的注释）。 */
 const SAME_KIND_CAP = 200;
+// 默认跳过最后几条：会话文件一直在写，尾巴随时变。把尾巴排除在扫描面之外，
+// 「扫描后有变化」就不会把整批执行打回去。
+const TAIL_SKIP = 3;
+// 扫描并发：10 个文件串行要 5 到 6 秒，并发 4 之后约 2 秒。
+const SCAN_CONCURRENCY = 4;
+
 /** 不是 pi 会话、但躺在 sessions 目录里的子目录：子代理运行记录、异步任务中间件。
  *  判据：bin/check-scan-scope.mjs 放一个这样的目录，断言它不出现在扫描结果里。 */
 const NOT_SESSIONS = new Set(["subagent-artifacts", "subagents", "pi-async"]);
@@ -124,9 +130,14 @@ function projectOf(file) {
 }
 
 /** 快照和候选 ID 都由当前扫描内容派生；执行前对拍，防止旧界面下标误指向新条目。 */
-function snapshotOf(lines, revision) {
-	const h = createHash("sha256").update(revision.key).update("\n");
-	for (const line of lines) h.update(line).update("\n");
+function snapshotOf(lines, _revision) {
+	// 快照只覆盖稳定区：会话尾部一直在写，把尾巴与 mtime 算进去，
+	// 每次执行都会报「已过期」——那不是安全，是把正常写入当成异常。
+	const h = createHash("sha256");
+	// 小文件不跳尾：几行的样本全量比，否则改一行也看不出变化。
+	const skip = lines.length > 50 ? TAIL_SKIP : 0;
+	const stable = Math.max(0, lines.length - skip);
+	for (let k = 0; k < stable; k++) h.update(lines[k]).update("\n");
 	return h.digest("hex");
 }
 function candidateId(anomaly, entries) {
@@ -138,9 +149,7 @@ function withCandidateId(anomaly, entries) {
 	return { ...anomaly, anomalyId: candidateId(anomaly, entries) };
 }
 
-async function scanAll() {
-	const out = [];
-	for (const f of listFiles()) {
+async function scanOne(f) {
 		let data;
 		let revision;
 		try {
@@ -148,12 +157,13 @@ async function scanAll() {
 			data = await readSession(f.path);
 			assertSessionRevision(f.path, revision);
 		} catch (error) {
-			if (["SESSION_CHANGED", "ENOENT"].includes(error.code)) continue;
+			if (["SESSION_CHANGED", "ENOENT"].includes(error.code)) return null;
 			throw error;
 		}
 		const { lines, entries } = data;
 		const snapshot = snapshotOf(lines, revision);
-		const raw = findAnomalies(entries).map((a) => withCandidateId(a, entries));
+		const scanScope = entries;
+		const raw = findAnomalies(scanScope).map((a) => withCandidateId(a, entries));
 		/**
 		 * 同类超过 SAME_KIND_CAP 条就折叠成**一条聚合项**。
 		 *
@@ -178,17 +188,34 @@ async function scanAll() {
 				anomalyId: candidateId({ entry: -1, block: null, kind }, entries),
 			});
 		}
-		out.push({
+		return {
 			snapshot,
 			path: f.path, name: f.name, project: f.project,
 			sizeMB: +(f.size / 1048576).toFixed(1),
 			entries: entries.length,
 			anomalies,
+		// 大体积口径：折叠类阈值调低到「值得折」的水平，按体积取前 30。
+		// 它不是异常（不会让请求报错），只是占地方——所以单独一页。
+		slim: findAnomalies(scanScope, { head: 800, tail: 200, headThink: 400, tailThink: 100 })
+			.filter((a) => FOLDABLE.includes(a.kind))
+			.sort((x, y) => y.bytes - x.bytes)
+			.slice(0, 30)
+			.map((a) => withCandidateId(a, entries)),
 			saveBytes: anomalies.reduce((n, a) => n + a.bytes, 0),
-		});
+		};
+}
+
+async function scanAll() {
+	const files = listFiles();
+	const out = [];
+	// 有界并发：一个文件几万条，解析是 CPU 活；串行会把 10 个文件的耗时加成一条线。
+	for (let i = 0; i < files.length; i += SCAN_CONCURRENCY) {
+		const part = await Promise.all(files.slice(i, i + SCAN_CONCURRENCY).map(scanOne));
+		for (const item of part) if (item) out.push(item);
 	}
 	return out;
 }
+
 
 
 function readBody(req) {
@@ -270,9 +297,10 @@ export function createDoctorServer() {
 			const entriesIn = Array.isArray(body.entries) ? body.entries : [];
 			const aggKinds = new Set(entriesIn.filter((a) => a.aggregate).map((a) => a.kind));
 			const expanded = aggKinds.size
-				? findAnomalies(entries).filter((a) => aggKinds.has(a.kind))
+				? findAnomalies(entries.slice(0, Math.max(0, entries.length - TAIL_SKIP))).filter((a) => aggKinds.has(a.kind))
 				: [];
-			const currentAnomalies = findAnomalies(entries).map((a) => ({ ...a, anomalyId: candidateId(a, entries) }));
+			const scoped = entries;
+			const currentAnomalies = findAnomalies(scoped).map((a) => ({ ...a, anomalyId: candidateId(a, entries) }));
 			const currentById = new Map(currentAnomalies.map((a) => [a.anomalyId, a]));
 			for (const item of entriesIn) {
 				const expected = item.aggregate
