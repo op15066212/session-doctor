@@ -52,6 +52,13 @@ export function interpret({ utterance, candidates = [] } = {}) {
     chosen,
     alternatives: chosen ? ranked.slice(1) : ranked,
     why: !top ? '没有候选解释' : chosen ? '支持度最高' : '支持度并列，不裁决',
+    // 溯源：每条候选留下来源与时刻，结论能追回哪句话、按什么依据、什么时候。
+    evidence: ranked.map((c) => ({
+      id: c.id,
+      source: c.source ?? null,
+      at: c.at ?? null,
+      support: c.support ?? 0,
+    })),
   };
 }
 
