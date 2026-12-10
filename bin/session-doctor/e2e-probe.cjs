@@ -353,7 +353,20 @@ app.whenReady().then(async () => {
 			result.res.afterBreakAt = await step("readAt", "Math.round(performance.now())");
 			result.res.afterBreakMs = Date.now() - t0;
 		}
-		await step("restoreFetch", "(() => { if (window.__of) window.fetch = window.__of; return null; })()");
+		// 三页实测（2026-12-10）：每页截一张落盘，给眼睛看，不只靠断言。
+		const fsx = require("node:fs");
+		const shotDir = process.env.XSHOT_DIR || "C:/tmp/shots";
+		fsx.mkdirSync(shotDir, { recursive: true });
+		for (const [i, nm] of [[0, "x1-regular"], [1, "x2-slim"], [2, "x3-shake"]]) {
+			await step("gotoPage" + i, `(() => { const b = document.querySelectorAll(".page")[${i}]; if (!b) return "no-page"; b.click(); const on = document.querySelectorAll(".page.on")[0]; return on ? on.textContent.slice(0, 6) : "none"; })()`);
+			await wait(500);
+			const im = await win.webContents.capturePage();
+			fsx.writeFileSync(shotDir + "/" + nm + ".png", im.toPNG());
+			result.res["shot_" + nm] = true;
+		}
+		result.res.dbgShake = await step("dbgShake", "JSON.stringify({rows:document.querySelectorAll('.shake-row').length,hasUl:!!document.querySelector('.shake-list'),btn:!!document.querySelector('#btnShake'),on:document.querySelectorAll('.page.on').length,ls:Object.keys(localStorage)})");
+		await step("gotoPageBack", "(() => { const b = document.querySelector('.page'); if (b) b.click(); return null; })()");
+				await step("restoreFetch", "(() => { if (window.__of) window.fetch = window.__of; return null; })()");
 	} catch (e) {
 	result.stepErrors = stepErrors;
 	result.stepMs = stepMs;

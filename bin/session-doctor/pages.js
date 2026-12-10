@@ -58,7 +58,7 @@ export const SHAKE = {
 		const total = groups.filter((g) => picked.has(g.id)).reduce((n, g) => n + g.bytes, 0);
 		return html`
 			<div class="shake">
-				<p class="shake-h">整档重建：按类一次折完，可省约 <b>${fmtMB(total)}</b>。只折叠，不删会话，也不动最近 3 轮。</p>
+				<p class="shake-h">三类合计可省 <b>${fmtMB(total)}</b>。只折叠，不删会话，不动最近 3 轮。${total ? "" : "（这一页只管工具结果/图片/思考；其它体积在「大体积清理」页。）"}</p>
 				<ul class="shake-list">
 					${groups.map((g) => html`
 						<li class="shake-row" key=${g.id}>

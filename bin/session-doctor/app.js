@@ -13,12 +13,33 @@ import { PAGES, pageById, modeState, toggleMode, SHAKE } from "./pages.js";
 import { TopBar, ErrorBar, WarnBar, StatusBar, Sidebar, Toolbar, RowList, LogPanel, Splitter, ConfirmDialog } from "./components.js";
 
 // 记住上次拖出来的分割位置：侧栏宽度、日志高度。读不到就用 CSS 默认值。
+// 读到之后必须夹一次（2026-12-10 实测）：日志面板被拖到占满整屏时，h 会被原样存下来，
+// 重启后主面板只剩几十像素，三个页签的列表全看不见——用户以为是页面坏了。
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 try {
-	const w = localStorage.getItem("sd.sideW");
-	if (w) document.documentElement.style.setProperty("--side-w", w + "px");
-	const h = localStorage.getItem("sd.logH");
-	if (h) document.documentElement.style.setProperty("--log-h", h + "px");
+	const vw = window.innerWidth || 1200;
+	const vh = window.innerHeight || 800;
+	const w = Number(localStorage.getItem("sd.sideW"));
+	if (Number.isFinite(w) && w > 0) {
+		document.documentElement.style.setProperty("--side-w", clamp(w, 160, Math.max(200, vw * 0.5)) + "px");
+	}
+	const h = Number(localStorage.getItem("sd.logH"));
+	if (Number.isFinite(h) && h > 0) {
+		document.documentElement.style.setProperty("--log-h", clamp(h, 40, Math.max(80, vh * 0.45)) + "px");
+	}
 } catch { /* 隐私模式：忽略 */ }
+
+// 窗口变小（或在更小的屏上重开）时，旧的 --log-h 会再次把主面板压扁：跟着视口重夹。
+window.addEventListener("resize", () => {
+	try {
+		const vw = window.innerWidth || 1200;
+		const vh = window.innerHeight || 800;
+		const cw = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--side-w")) || 0;
+		const ch = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--log-h")) || 0;
+		if (cw > vw * 0.5) document.documentElement.style.setProperty("--side-w", Math.round(vw * 0.5) + "px");
+		if (ch > vh * 0.45) document.documentElement.style.setProperty("--log-h", Math.round(vh * 0.45) + "px");
+	} catch { /* 忽略 */ }
+});
 
 const html = htm.bind(h);
 
