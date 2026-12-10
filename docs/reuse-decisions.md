@@ -17,6 +17,8 @@
 
 ## 已经复用的
 
+- 会话瘦身的阈值口径：pi-context-shake 的公开阈值（工具结果/文本 > 2048 字节、最近轮次也算），判定仍用本仓的 findAnomalies，只换 opts。
+
 - 前端：preact + htm，纯静态的模块（ESM），不需要构建步骤。
 - 虚拟滚动：TanStack virtual-core，不是自写；行高由 CSS 变量 `--row` 给，缓冲 8 行。
 - 打包：electron-builder 的 portable 目标，产出单文件 exe；官方文档写明它就是「免安装的单文件」。

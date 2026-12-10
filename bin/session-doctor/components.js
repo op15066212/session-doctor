@@ -71,7 +71,7 @@ export function WarnBar({ state }) {
 }
 
 /* ── 统计条 + 状态点 ───────────────────────────── */
-export function StatusBar({ state }) {
+export function StatusBar({ state, onOpenSlim }) {
 	const t = totals(state);
 	const p = picked(state);
 	const scanned = state.files.length > 0;
@@ -86,6 +86,7 @@ export function StatusBar({ state }) {
 			<span class="stat"><i>文件</i><b id="nFiles">${scanned ? t.files : "—"}</b></span>
 			<span class="stat"><i>异常</i><b id="nAnom">${scanned ? t.anomalies : "—"}</b></span>
 			<span class="stat"><i>可省</i><b id="nSave">${scanned ? fmtMB(t.bytes) : "—"}</b></span>
+			<span class="stat slimstat" title="会话瘦身：只折叠，不删会话" onClick=${onOpenSlim}><i>可瘦身</i><b id="nSlim">${scanned ? fmtMB((state.files || []).reduce((n, f) => n + (f.slim || []).reduce((m, r) => m + r.bytes, 0), 0)) : "—"}</b></span>
 			<span class="stat accent"><i>已勾选</i><b id="nPick">${p.n}</b></span>
 			<span class="spacer"></span>
 			<span class="phase">
@@ -362,6 +363,57 @@ export function ConfirmDialog({ open, title, body, onCancel, onConfirm }) {
 				<div class="acts">
 					<button class="btn" onClick=${onCancel}>取消</button>
 					<button class="btn danger" onClick=${onConfirm}>确定执行</button>
+				</div>
+			</div>
+		</div>`;
+}
+
+/* ── 会话瘦身（大体积）─────────────────────────── */
+
+/** 四组的显示名与顺序：与 pi-context-shake 的 tools/images/thinking 三类对齐，另加文本。 */
+const SLIM_GROUPS = [
+	["tools", "工具结果"],
+	["text", "长正文"],
+	["thinking", "思考"],
+	["images", "图片"],
+];
+
+/**
+ * 瘦身面板：只折叠，不删会话。
+ *
+ * 为什么复用 .mask/.dlg 而不是新造抽屉样式：这两个类已经在 ConfirmDialog 里被端到端判据钉过，
+ * 新写一套等于再造一个「点了没反应」的入口。
+ */
+export function SlimDialog({ open, rows, busy, onClose, onFold }) {
+	if (!open) return null;
+	const by = new Map();
+	for (const r of rows) {
+		const g = r.group || "other";
+		if (!by.has(g)) by.set(g, []);
+		by.get(g).push(r);
+	}
+	const total = rows.reduce((n, r) => n + r.bytes, 0);
+	return html`
+		<div class="mask on">
+			<div class="dlg slimdlg" role="dialog" aria-modal="true">
+				<h2>会话瘦身</h2>
+				<p>只折叠，不删会话，也不改条目 id。折叠后保留头尾，正文仍能展开看。合计可省约 <b>${fmtMB(total)}</b>。</p>
+				<ul class="slim-list">
+					${SLIM_GROUPS.map(([g, label]) => {
+						const list = by.get(g) || [];
+						if (!list.length) return null;
+						const b = list.reduce((n, r) => n + r.bytes, 0);
+						return html`<li class="slim-row" key=${g}>
+							<span class="slim-k">${label}</span>
+							<span class="slim-m">${list.length} 项 · ${fmtMB(b)}</span>
+							<span class="slim-w">${list[0].why || ""}</span>
+							<button class="btn tiny" disabled=${busy} onClick=${() => onFold(list)}>收缩这组</button>
+						</li>`;
+					})}
+				</ul>
+				<div class="acts">
+					<button class="btn" onClick=${onClose}>关闭</button>
+					<button class="btn slimgo" disabled=${busy || !rows.length} onClick=${() => onFold(rows)}>收缩全部（${rows.length} 项）</button>
 				</div>
 			</div>
 		</div>`;

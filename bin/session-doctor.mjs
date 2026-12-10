@@ -149,6 +149,15 @@ function withCandidateId(anomaly, entries) {
 	return { ...anomaly, anomalyId: candidateId(anomaly, entries) };
 }
 
+/** 四类分组只影响界面怎么摆，不影响判定：kind 已经决定行为。 */
+function groupOf(kind) {
+	if (kind === "big-thinking") return "thinking";
+	if (kind === "big-toolcall") return "tools";
+	if (kind === "big-text") return "text";
+	if (kind === "dup-image" || kind === "image-overflow") return "images";
+	return "other";
+}
+
 async function scanOne(f) {
 		let data;
 		let revision;
@@ -194,13 +203,13 @@ async function scanOne(f) {
 			sizeMB: +(f.size / 1048576).toFixed(1),
 			entries: entries.length,
 			anomalies,
-		// 大体积口径：折叠类阈值调低到「值得折」的水平，按体积取前 30。
-		// 它不是异常（不会让请求报错），只是占地方——所以单独一页。
-		slim: findAnomalies(scanScope, { head: 800, tail: 200, headThink: 400, tailThink: 100 })
+		// 大体积口径照 pi-context-shake 的公开阈值（工具结果/文本 > 2048 字节，最近轮次也算）。
+		// 复用同一个 findAnomalies，只换 opts —— 不另写一套判定。
+		slim: findAnomalies(scanScope, { minBytes: 2048, keepTurns: 0 })
 			.filter((a) => FOLDABLE.includes(a.kind))
 			.sort((x, y) => y.bytes - x.bytes)
-			.slice(0, 30)
-			.map((a) => withCandidateId(a, entries)),
+			.slice(0, 60)
+			.map((a) => ({ ...withCandidateId(a, entries), group: groupOf(a.kind) })),
 			saveBytes: anomalies.reduce((n, a) => n + a.bytes, 0),
 		};
 }

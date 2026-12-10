@@ -8,8 +8,8 @@ import { h, render } from "./vendor/preact.mjs";
 import htm from "./vendor/htm.mjs";
 import { api } from "./api.js";
 import { PHASE, ALL, getState, setState, subscribe, togglePick, toggleAll, toggleActions, toggleKind, groupPicks, unavailablePicks } from "./store.js";
-import { fmtMB, fmtClock } from "./format.js";
-import { TopBar, ErrorBar, WarnBar, StatusBar, Sidebar, Toolbar, RowList, LogPanel, Splitter, ConfirmDialog } from "./components.js";
+import { fmtMB, fmtClock, shortName } from "./format.js";
+import { TopBar, ErrorBar, WarnBar, StatusBar, Sidebar, Toolbar, RowList, LogPanel, Splitter, ConfirmDialog, SlimDialog } from "./components.js";
 
 // 记住上次拖出来的分割位置：侧栏宽度、日志高度。读不到就用 CSS 默认值。
 try {
@@ -22,7 +22,7 @@ try {
 const html = htm.bind(h);
 
 /** 只为确认框与日志留的局部状态（不进 store：它们是瞬时 UI，不是数据）。 */
-let ui = { asking: false, log: ["就绪。点右上角「重新扫描」开始。"] };
+let ui = { slim: false, asking: false, log: ["就绪。点右上角「重新扫描」开始。"] };
 function setUi(patch) {
 	ui = { ...ui, ...patch };
 	repaint();
@@ -48,7 +48,7 @@ function App({ state, ui }) {
 		<${TopBar} state=${state} onScan=${scan} />
 		<${ErrorBar} state=${state} onRetry=${scan} />
 		<${WarnBar} state=${state} />
-		<${StatusBar} state=${state} />
+		<${StatusBar} state=${state} onOpenSlim=${() => setUi({ slim: true })} />
 		<main class="body">
 			<${Sidebar} state=${state} onSelect=${selectFile} />
 			<${Splitter} dir="v" />
@@ -60,12 +60,18 @@ function App({ state, ui }) {
 		</main>
 		<${Splitter} dir="h" />
 		<${LogPanel} lines=${ui.log} />
-		<${ConfirmDialog}
-			open=${ui.asking}
-			title="确认执行？"
-			body=${ui.askBody || ""}
-			onCancel=${() => setUi({ asking: false })}
-			onConfirm=${doApply} />`;
+			<${ConfirmDialog}
+				open=${ui.asking}
+				title="确认执行？"
+				body=${ui.askBody || ""}
+				onCancel=${() => setUi({ asking: false })}
+				onConfirm=${doApply} />
+		<${SlimDialog}
+			open=${ui.slim}
+			rows=${(() => { const out = []; for (const f of getState().files) for (const r of f.slim || []) out.push({ ...r, path: f.path, snapshot: f.snapshot, fname: f.name }); return out; })()}
+			busy=${getState().phase === PHASE.SCAN || getState().phase === PHASE.APPLY}
+			onClose=${() => setUi({ slim: false })}
+			onFold=${doFold} />`;
 }
 
 /* ── 动作 ─────────────────────────────────────── */
@@ -138,6 +144,30 @@ async function runScan(opts = {}) {	scanning = true;
 		// 只有最新那一次扫描才有权把锁放掉：老的那次放锁，会让第二次扫描的标志被清掉。
 		if (my === scanSeq) scanning = false;
 	}
+}
+
+/** 折叠大块：按文件分组，一个文件一次请求（apply 的语义就是一档一档写）。 */
+async function doFold(rows) {
+	if (applying || !rows.length) return;
+	applying = true;
+	setState({ phase: PHASE.APPLY, progress: { done: 0, total: rows.length, note: "折叠中" } });
+	const by = new Map();
+	for (const r of rows) {
+		if (!r.path) continue;
+		if (!by.has(r.path)) by.set(r.path, { r, items: [] });
+		by.get(r.path).items.push({ kind: r.kind, entry: r.entry, block: r.block, anomalyId: r.anomalyId });
+	}
+	let folded = 0;
+	for (const { r, items } of by.values()) {
+		const out = await api.apply(r.path, r.snapshot, items);
+		if (out.ok && out.data && out.data.ok) { folded += out.data.folded || 0; pushLog("已折叠 " + shortName(r.fname, 22) + "：" + (out.data.folded || 0) + " 块"); }
+		else pushLog("折叠失败 " + shortName(r.fname, 22) + "：" + ((out.data && out.data.reason) || out.error || "未知原因"));
+	}
+	applying = false;
+	setState({ phase: PHASE.IDLE, progress: null });
+	pushLog("折叠完成：共 " + folded + " 块");
+	setUi({ slim: false });
+	await runScan({ silent: true });
 }
 
 function askApply() {

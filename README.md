@@ -20,6 +20,15 @@ node tools/session-doctor-desktop/setup-electron.mjs
 node tools/session-doctor-desktop/launch.mjs
 ```
 
+## 会话瘦身（大体积）
+
+顶栏的「可瘦身」打开瘦身面板：**只折叠，不删会话**，也不改条目 id。折叠后保留头尾，正文仍能展开看。
+
+面板按四组分：工具结果、长正文、思考、图片。每组显示条数与可省体积，可以只收缩一组。
+
+阈值照 `pi-context-shake` 的公开口径：工具结果与文本超过 **2048 字节**才折，最近轮次也算。判定复用 `findAnomalies` 同一个函数，只换 opts —— 不另写一套规则。
+
+折叠本身走和常规清理同一个 `/api/apply` 通道，所以同样有备份、同样的写盘前结构检查。
 ## 能修哪些、各改什么
 
 | 操作 | 处理内容 | 写入范围 |
