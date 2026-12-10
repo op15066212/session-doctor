@@ -62,7 +62,7 @@ export function interpret({ utterance, candidates = [] } = {}) {
   };
 }
 
-export function commit(wishes, { budget = Infinity } = {}) {
+export function commit(wishes, { budget = Infinity, at = null } = {}) {
   const committed = [];
   const retracted = [];
   const pending = [];
@@ -86,7 +86,9 @@ export function commit(wishes, { budget = Infinity } = {}) {
       committed.push(w);
     }
   }
-  return { committed, retracted, pending };
+  // 先记后改：被推翻的路线不丢，整条记进 deadLetter，带时刻，能审计它是被谁替代的。
+  const deadLetter = retracted.map((r) => ({ ...r, at, supersededBy: null }));
+  return { committed, retracted, pending, deadLetter };
 }
 
 export function runStages(stages, initial = {}, { resumeFrom = null } = {}) {
