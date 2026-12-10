@@ -57,28 +57,27 @@ export const SHAKE = {
 			bytes: rows.filter((r) => m.kinds.includes(r.kind)).reduce((n, r) => n + r.bytes, 0),
 		}));
 		const total = groups.filter((g) => picked.has(g.id)).reduce((n, g) => n + g.bytes, 0);
+		// 与另外两页同一套骨架：上面一条工具条（左说明、右主按钮），下面是同规格的行。
 		return html`
-			<div class="shake">
-				<p class="shake-h">四类合计可省 <b>${fmtMB(total)}</b>。只折叠，不删会话，不动最近 3 轮。${total ? "" : "（这一页只管工具结果/图片/思考；其它体积在「大体积清理」页。）"}</p>
-				<ul class="shake-list">
-					${groups.map((g) => html`
-						<li class="shake-row" key=${g.id}>
-							<label>
-								<input type="checkbox" id=${'shake-' + g.id} checked=${picked.has(g.id)} disabled=${busy}
-									onChange=${() => onShake.toggle(g.id)} />
-								<b>${g.label}</b>
-							</label>
-							<span class="shake-c">${g.count} 项</span>
-							<span class="shake-b">${fmtMB(g.bytes)}</span>
-							<span class="shake-w">${g.why}</span>
-						</li>`)}
-				</ul>
+			<div class="toolbar">
+				<span class="selinfo">四类合计可省 <b>${fmtMB(total)}</b>　只折叠，不删会话，不动最近 3 轮</span>
+				<span class="grow"></span>
 				<button id="btnShake" class="btn primary" disabled=${busy || !picked.size} onClick=${() => onShake.run()}>
 					整档瘦身（${[...picked].length} 类）
 				</button>
-			</div>`;
+			</div>
+			<div class="shakerows">
+				${groups.map((g) => html`
+					<label class="row shake-row" key=${g.id} for=${"shake-" + g.id} style="cursor:pointer">
+						<input type="checkbox" id=${"shake-" + g.id} checked=${picked.has(g.id)} disabled=${busy}
+							onChange=${() => onShake.toggle(g.id)} />
+						<span class="kind">${g.label}</span>
+						<span class="bytes">${fmtMB(g.bytes)}</span>
+						<span class="why">${g.count} 项 · ${g.why}</span>
+					</label>`)}
+			</div>`; // eslint-disable-line
 	},
-};
+}
 
 export const PAGES = [REGULAR, SLIM, SHAKE];
 export const pageById = (id) => PAGES.find((p) => p.id === id) || REGULAR;

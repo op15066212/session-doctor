@@ -306,11 +306,10 @@ body.dragging * { pointer-events: none; }
 .pages .page.on span { color: #dbe6ff; }
 .pages .page:disabled { opacity: .6; cursor: default; }
 
-.shake { padding: 10px 16px; overflow: auto; height: 100%; box-sizing: border-box; }
-.shake-h { margin: 0 0 8px; color: #46506a; font-size: 13px; }
-.shake-list { list-style: none; margin: 0 0 16px; padding: 0; }
-.shake-row { display: grid; grid-template-columns: 170px 70px 70px 1fr; gap: 10px; align-items: center; padding: 6px 4px; border-bottom: 1px solid #eef1f7; font-size: 13px; }
 .shake-row label { display: flex; align-items: center; gap: 8px; cursor: pointer; }
-.shake-c { color: #3a4258; font-variant-numeric: tabular-nums; }
-.shake-b { color: #2f6bff; font-variant-numeric: tabular-nums; }
-.shake-w { color: #8a93a8; font-size: 12px; }
+
+.shakerows { overflow: auto; min-height: 0; }
+/* 整档瘦身与另外两页同一套骨架：行高、栅格、边框都复用 .row */
+.shake-row { grid-template-columns: 28px 104px 90px 1fr; cursor: pointer; user-select: none; }
+.shake-row .kind { font-weight: 600; color: var(--fg); }
+.grow { flex: 1; }
