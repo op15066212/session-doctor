@@ -135,7 +135,8 @@ function snapshotOf(lines, _revision) {
 	// 每次执行都会报「已过期」——那不是安全，是把正常写入当成异常。
 	const h = createHash("sha256");
 	// 小文件不跳尾：几行的样本全量比，否则改一行也看不出变化。
-	const skip = lines.length > 50 ? TAIL_SKIP : 0;
+	// 不动最近几轮：尾巴正在写，把它算进快照就会让「正在跑」变成「扫描过期」。
+	const skip = lines.length > 10 ? TAIL_SKIP : 0;
 	const stable = Math.max(0, lines.length - skip);
 	for (let k = 0; k < stable; k++) h.update(lines[k]).update("\n");
 	return h.digest("hex");
@@ -205,7 +206,7 @@ async function scanOne(f) {
 			anomalies,
 		// 大体积口径照 pi-context-shake 的公开阈值（工具结果/文本 > 2048 字节，最近轮次也算）。
 		// 复用同一个 findAnomalies，只换 opts —— 不另写一套判定。
-		slim: findAnomalies(scanScope, { minBytes: 2048, keepTurns: 0 })
+		slim: findAnomalies(scanScope, { minBytes: 2048, keepTurns: 3 })
 			.filter((a) => FOLDABLE.includes(a.kind))
 			.sort((x, y) => y.bytes - x.bytes)
 			.slice(0, 60)
@@ -309,7 +310,18 @@ export function createDoctorServer() {
 				? findAnomalies(entries.slice(0, Math.max(0, entries.length - TAIL_SKIP))).filter((a) => aggKinds.has(a.kind))
 				: [];
 			const scoped = entries;
-			const currentAnomalies = findAnomalies(scoped).map((a) => ({ ...a, anomalyId: candidateId(a, entries) }));
+			// 两套口径都要接受：常规（严格）与大体积（2048 字节）。
+			// 只认一套会让「瘦身页勾中的项」在执行时被判成过期。
+			const strict = findAnomalies(scoped);
+			const loose = findAnomalies(scoped, { minBytes: 2048, keepTurns: 3 });
+			const seen = new Set();
+			const currentAnomalies = [];
+			for (const a of [...strict, ...loose]) {
+				const id = candidateId(a, entries);
+				if (seen.has(id)) continue;
+				seen.add(id);
+				currentAnomalies.push({ ...a, anomalyId: id });
+			}
 			const currentById = new Map(currentAnomalies.map((a) => [a.anomalyId, a]));
 			for (const item of entriesIn) {
 				const expected = item.aggregate

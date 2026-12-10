@@ -297,3 +297,11 @@ body.dragging * { pointer-events: none; }
 .slim-w { color: #8a93a8; font-size: 12px; }
 .btn.tiny { padding: 2px 8px; font-size: 12px; }
 .btn.slimgo { background: #2f6bff; border-color: #2f6bff; color: #fff; }
+
+/* 大页面切换：两个等宽页签，占满整行。 */
+.pages { display: flex; gap: 6px; margin-right: 12px; }
+.pages .page { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 5px 12px; border: 1px solid #cfd6e4; border-radius: 8px; background: #fff; color: #46506a; cursor: pointer; font-size: 13px; font-weight: 600; }
+.pages .page span { font-size: 11px; font-weight: 400; color: #8a93a8; }
+.pages .page.on { background: #2f6bff; border-color: #2f6bff; color: #fff; }
+.pages .page.on span { color: #dbe6ff; }
+.pages .page:disabled { opacity: .6; cursor: default; }

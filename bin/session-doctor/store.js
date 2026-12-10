@@ -68,6 +68,25 @@ export function pickKey(fileIdx, a) {
 /** 当前视图的作用域：全部视图遍及所有文件，单文件视图只有那一份。
  *  抽成一处的原因：勾选、统计、批量选都读它；各写一遍必然有一处忘记 follow 当前视图。
  */
+/** 两个页面：常规清理（异常）与大体积清理（会话瘦身）。
+ *  只在一处决定取哪份列表：下面所有读列表的地方都走 listOf，
+ *  这样「换页」不会出现「顶栏统计是 A 页、列表是 B 页」。 */
+let page = "regular";
+export const PAGE = { REGULAR: "regular", SLIM: "slim" };
+export function currentPage() { return page; }
+export function setPage(p) {
+	page = p === PAGE.SLIM ? PAGE.SLIM : PAGE.REGULAR;
+	// 换页要清勾选并回到全部视图：两页的条目不同源，留着上一页的 picks 会
+	// 让人以为「这一页也勾了这些」，执行时提交的却是看不见的项。
+	setState({ picks: new Set(), cur: ALL });
+}
+
+/** 当前页的列表。slim 缺字段时退回 anomalies：老服务端没有 slim，界面不该空白。 */
+export function listOf(f) {
+	if (!f) return [];
+	return page === PAGE.SLIM && f.slim ? f.slim : (f.anomalies || []);
+}
+
 function scopeOf(s = state) {
 	return s.cur === ALL
 		? s.files.map((f, fi) => [f, fi])
@@ -79,7 +98,7 @@ export function visibleAnomalies(s = state) {
 	if (s.cur === ALL) {
 		const out = [];
 		s.files.forEach((f, fi) => {
-			for (const a of f.anomalies) out.push({ ...a, fileIdx: fi, fileName: f.name });
+			for (const a of listOf(f)) out.push({ ...a, fileIdx: fi, fileName: f.name });
 		});
 		// 聚合行（一行代表成百上千条）排最前：虚拟化只渲视口内的十几行，
 		// 排在十万条明细后面就等于看不见。2026-11-26 实测：新加的「思考签名」一类
@@ -89,7 +108,7 @@ export function visibleAnomalies(s = state) {
 	}
 	const f = s.files[s.cur];
 	if (!f) return [];
-	return f.anomalies.map((a) => ({ ...a, fileIdx: s.cur, fileName: f.name }));
+	return listOf(f).map((a) => ({ ...a, fileIdx: s.cur, fileName: f.name }));
 }
 
 /**
@@ -99,7 +118,7 @@ export function visibleAnomalies(s = state) {
  */
 export function fileTotals(f) {
 	let anomalies = 0, removable = 0, foldable = 0, relink = 0, clean = 0, bytes = 0;
-	for (const a of f.anomalies || []) {
+	for (const a of listOf(f) || []) {
 		anomalies += 1;
 		bytes += a.bytes || 0;
 		const act = actionOf(a.kind);
@@ -125,7 +144,7 @@ export function totals(s = state) {
 export function picked(s = state) {
 	let n = 0, bytes = 0;
 	s.files.forEach((f, fi) => {
-		for (const a of f.anomalies) {
+		for (const a of listOf(f)) {
 			if (!s.picks.has(pickKey(fi, a))) continue;
 			n += 1;
 			bytes += a.bytes || 0;
@@ -155,7 +174,7 @@ export function pickKinds(actions) {
 		? state.files.map((f, fi) => [f, fi])
 		: (state.files[state.cur] ? [[state.files[state.cur], state.cur]] : []);
 	for (const [f, fi] of scope) {
-		for (const a of f.anomalies) if (actions.includes(actionOf(a.kind))) next.add(pickKey(fi, a));
+		for (const a of listOf(f)) if (actions.includes(actionOf(a.kind))) next.add(pickKey(fi, a));
 	}
 	setState({ picks: next });
 }
@@ -168,7 +187,7 @@ export function kindGroups(s = state) {
 	const scope = scopeOf(s);
 	const map = new Map();
 	for (const [f, fi] of scope) {
-		for (const a of f.anomalies || []) {
+		for (const a of listOf(f) || []) {
 			const n = a.aggregate ? a.count : 1;
 			let g = map.get(a.kind);
 			if (!g) { g = { kind: a.kind, count: 0, picked: 0 }; map.set(a.kind, g); }
@@ -191,7 +210,7 @@ export function kindGroups(s = state) {
 export function actionGroups(s = state) {
 	const map = new Map();
 	for (const [f, fi] of scopeOf(s)) {
-		for (const a of f.anomalies || []) {
+		for (const a of listOf(f) || []) {
 			const act = actionOf(a.kind);
 			if (!ACTIONS[act] || !canExecute(a)) continue;
 			const n = a.aggregate ? a.count : 1;
@@ -211,7 +230,7 @@ export function actionGroups(s = state) {
  */
 export function toggleActions(acts) {
 	const want = [];
-	for (const [f, fi] of scopeOf()) for (const a of f.anomalies || []) {
+	for (const [f, fi] of scopeOf()) for (const a of listOf(f) || []) {
 		if (acts.includes(actionOf(a.kind)) && canExecute(a)) want.push([fi, a]);
 	}
 	if (!want.length) return;
@@ -227,7 +246,7 @@ export function toggleActions(acts) {
 /** 全选 / 全不选（当前视图，包含所有异常类型，含只报告项）。 */
 export function toggleAll() {
 	const want = [];
-	for (const [f, fi] of scopeOf()) for (const a of f.anomalies || []) want.push([fi, a]);
+	for (const [f, fi] of scopeOf()) for (const a of listOf(f) || []) want.push([fi, a]);
 	if (!want.length) return;
 	const all = want.every(([fi, a]) => state.picks.has(pickKey(fi, a)));
 	const next = new Set(state.picks);
@@ -241,7 +260,7 @@ export function toggleAll() {
 /** 勾选/取消某一类（当前视图作用域）。已经是全选就整类取消，否则整类勾上。 */
 export function toggleKind(kind) {
 	const hit = [];
-	for (const [f, fi] of scopeOf()) for (const a of f.anomalies || []) if (a.kind === kind && canExecute(a)) hit.push([fi, a]);
+	for (const [f, fi] of scopeOf()) for (const a of listOf(f) || []) if (a.kind === kind && canExecute(a)) hit.push([fi, a]);
 	if (!hit.length) return;
 	const all = hit.every(([fi, a]) => state.picks.has(pickKey(fi, a)));
 	const next = new Set(state.picks);
@@ -257,7 +276,7 @@ export function toggleKind(kind) {
 export function unavailablePicks(s = state) {
 	const out = [];
 	scopeOf(s).forEach(([f, fi]) => {
-		for (const a of f.anomalies || []) {
+		for (const a of listOf(f) || []) {
 			if (s.picks.has(pickKey(fi, a)) && !canExecute(a)) out.push({ file: f.name, anomaly: a });
 		}
 	});
@@ -267,7 +286,7 @@ export function unavailablePicks(s = state) {
 export function groupPicks(s = state) {
 	const byFile = new Map();
 	scopeOf(s).forEach(([f, fi]) => {
-		const hit = f.anomalies.filter((a) => s.picks.has(pickKey(fi, a)) && canExecute(a));
+		const hit = listOf(f).filter((a) => s.picks.has(pickKey(fi, a)) && canExecute(a));
 		if (!hit.length) return;
 		byFile.set(fi, {
 			index: fi,
