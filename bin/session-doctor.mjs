@@ -35,7 +35,7 @@ import { exec } from "node:child_process";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
 import { answerSet } from './lib/three-layer.mjs';
-import { readSession, findAnomalies, applyChosen, applyFold, FOLDABLE, measure, verify, writeWithBackup, CLEANABLE, DEFAULTS, applyRelink, applyClean, pruneBackups, sessionFileRevision, assertSessionRevision } from "./lib/session-fix.mjs";
+import { readSession, findAnomalies, blockSig, KIND as KINDS, applyChosen, applyFold, FOLDABLE, measure, verify, writeWithBackup, CLEANABLE, DEFAULTS, applyRelink, applyClean, pruneBackups, sessionFileRevision, assertSessionRevision } from "./lib/session-fix.mjs";
 
 const args = process.argv.slice(2);
 const pickArg = (name, dflt) => {
@@ -324,16 +324,50 @@ export function createDoctorServer() {
 				currentAnomalies.push({ ...a, anomalyId: id });
 			}
 			const currentById = new Map(currentAnomalies.map((a) => [a.anomalyId, a]));
+			// 先按内容指纹定位（2026-12-10 实测复现后加）：candidateId 的主体是 entries[entry].id，
+			// 而会话开着 pi agent 时文件会被重写（id 重生成、条目重排），于是扫描时选中的项在执行时
+			// 对不上号，整批被拒 —— 用户反复看到「选择项已过期」。目标块的内容没变就还是同一件事，
+			// 折它不因为别人改了别处而失效。
+				const wantedSigs = new Set(entriesIn.filter((a) => !a.aggregate && typeof a.sig === "string").map((a) => a.sig));
+			const sigToBlock = new Map();
+			if (wantedSigs.size) {
+				const kindsOfBlock = (b) => (b.type === "text" ? [KINDS.BIG_TEXT] : b.type === "thinking" ? [KINDS.BIG_THINKING] : b.type === "image" ? [KINDS.DUP_IMAGE, KINDS.IMAGE_OVERFLOW] : b.type === "toolCall" ? [KINDS.BIG_TOOLCALL] : []);
+				for (let i = 0; i < entries.length && sigToBlock.size < wantedSigs.size; i += 1) {
+					const e = entries[i];
+					const blocks = e && e.message && Array.isArray(e.message.content) ? e.message.content : null;
+					if (!blocks) continue;
+					for (let k = 0; k < blocks.length; k += 1) {
+						const b = blocks[k];
+						if (!b) continue;
+						for (const kind of kindsOfBlock(b)) {
+							const sig = blockSig(kind, b);
+							if (wantedSigs.has(sig) && !sigToBlock.has(sig)) sigToBlock.set(sig, { entry: i, block: k });
+						}
+					}
+				}
+			}
+			const resolved = [];
+			const sigSkipped = [];
 			for (const item of entriesIn) {
-				const expected = item.aggregate
-					? candidateId({ entry: -1, block: null, kind: item.kind }, entries)
-					: currentById.get(item.anomalyId)?.anomalyId;
+				if (item.aggregate) { resolved.push(item); continue; }
+				if (typeof item.sig === "string") {
+					const hit = sigToBlock.get(item.sig);
+					if (hit) { resolved.push({ ...item, entry: hit.entry, block: hit.block }); continue; }
+					sigSkipped.push(item.kind);
+					continue;
+				}
+				const expected = currentById.get(item.anomalyId)?.anomalyId;
 				if (typeof expected !== "string" || item.anomalyId !== expected) {
 					json(200, { ok: false, stale: true, reason: "选择项已过期或不再对应当前异常，未写盘；请重新扫描" });
 					return;
 				}
+				resolved.push(item);
 			}
-			const chosen = [...expanded, ...entriesIn.filter((a) => !a.aggregate)]
+			if (!resolved.some((a) => !a.aggregate) && sigSkipped.length) {
+				json(200, { ok: false, stale: true, reason: "目标内容已变化（文件被改写），未写盘；请重新扫描" });
+				return;
+			}
+			const chosen = [...expanded, ...resolved.filter((a) => !a.aggregate)]
 				.map((a) => ({ entry: a.entry, block: a.block, kind: a.kind, ...(typeof a.repairCandidateId === "string" ? { repairCandidateId: a.repairCandidateId } : {}) }));
 			// 顺序：先折后删。两者都用**原始下标**，所以先做不改变行数的那一步。
 			// 反过来（先删再折）会让折叠用到的 entry 下标整体错位——删掉第 5 行之后，
@@ -378,7 +412,26 @@ export function createDoctorServer() {
 				return;
 			}
 			const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-			const { backup } = writeWithBackup(target, afterFold, join(BACKUP_ROOT, stamp), revision);
+			// 写前对拍（2026-12-10）：会话开着 pi agent 时，读完之后文件还会继续追加消息。
+		// 纯追加就把它接回尾部 —— 不丢新消息，也不用整批判过期；不是纯追加就拒绝，
+		// 因为那意味着历史被改写，折叠用的下标不再可信。两种结果都是明确的，没有静默。
+		let outLines = afterFold;
+		let expectRev = revision;
+		try {
+			const curLines = readFileSync(target, "utf8").split("\n");
+			if (curLines.length !== lines.length) {
+				let same = true;
+				const n = Math.min(lines.length, curLines.length);
+				for (let i = 0; i < n; i += 1) if (curLines[i] !== lines[i]) { same = false; break; }
+				if (!same || curLines.length < lines.length) {
+					json(200, { ok: false, stale: true, reason: "会话在执行期间被改写（不是纯追加），未写盘；请重新扫描" });
+					return;
+				}
+				outLines = afterFold.concat(curLines.slice(lines.length));
+			}
+			expectRev = sessionFileRevision(target);
+		} catch { /* 读不到就交给 writeWithBackup 的原校验 */ }
+		const { backup } = writeWithBackup(target, outLines, join(BACKUP_ROOT, stamp), expectRev);
 			// 备份只写不删会无界增长（实测 131 份 / 6.1 GB）。每次写完顺带收一次：
 			// 留最近 10 份、且不超过 7 天。清理失败不影响这次执行（备份是退路，不是主线）。
 			let pruned = null;

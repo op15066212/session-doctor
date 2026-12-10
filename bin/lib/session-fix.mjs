@@ -274,6 +274,24 @@ export function buildIndexes(entries, o) {
   return { cut: cutoffIndex(entries, o.keepTurns), ids, entryById, lastEditIdx, lastSystem, deadCalls, assistantsByParent, firstImageAt, imageFirstAt, compactionProtectedIds };
 }
 
+/** 块内容指纹：只跟「这一块本身」有关，与 entry.id、行号、顺序都无关。
+ *
+ * 为什么要它（2026-12-10 实测复现）：执行前的校验原本用 candidateId，而 candidateId 的
+ * 主体是 entries[entry].id。会话开着 pi agent 时文件会被重写（id 重生成、条目重排），
+ * 于是「扫描时选中的项」在执行时对不上号，整批被拒 —— 用户反复看到
+ * 「选择项已过期或不再对应当前异常」。按内容定位就没有这个耦合：
+ * 目标块的内容没变，就说明折它仍然是同一件事。 */
+export function blockSig(kind, b) {
+	const h = createHash("sha256");
+	h.update(String(kind)).update("|");
+	if (b && b.type === "text") h.update(String(b.text));
+	else if (b && b.type === "thinking") h.update(String(b.thinking));
+	else if (b && b.type === "image") h.update(String(b.data || ""));
+	else if (b && b.type === "toolCall") h.update(JSON.stringify(b.arguments || {}));
+	else h.update(JSON.stringify(b ?? null));
+	return h.digest("hex").slice(0, 20);
+}
+
 export function findAnomalies(entries, opts = {}) {
   const o = { ...DEFAULTS, ...opts };
   // 两段：算一次，然后只读判定。check-index-readonly.mjs 静态看着这条边界。
@@ -539,6 +557,14 @@ export function judgeEntries(entries, o, idx) {
         });
       }
     }
+  }
+  // 统一补内容指纹（2026-12-10）：所有「折某一块」的项都能在执行时按内容定位，
+  // 免疫 id 重生成与条目重排 —— 会话开着 pi agent 时正是这样变的。
+  for (const a of out) {
+    if (a.block === null || a.sig) continue;
+    const e = entries[a.entry];
+    const blk = e && e.message && Array.isArray(e.message.content) ? e.message.content[a.block] : null;
+    if (blk) a.sig = blockSig(a.kind, blk);
   }
   return out;
 }
