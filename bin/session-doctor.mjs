@@ -53,6 +53,12 @@ const pickArg = (name, dflt) => {
  */
 const PI_HOME = process.env.PI_AGENT_HOME || join(homedir(), ".pi", "agent");
 /** 同类异常超过这么多条就聚合成一行（见 scanAll 的注释）。 */
+/** 折叠口径必须与「扫描时判它是不是异常」的口径一致（2026-12-10 实测）。
+ * 大体积页按 minBytes=2048 判出异常，折叠却用 DEFAULTS 的 10240 —— 8~10KB 的超长工具参数
+ * 被判为可折、点执行却一个都没折，界面显示「执行完成」而体积不变。
+ * 折叠只是把值截成头尾，门槛放低是安全的；不放低就会出现「说得能做、做了没效果」。 */
+const FOLD_OPTS = { ...DEFAULTS, minBytes: 2048 };
+
 const SAME_KIND_CAP = 200;
 // 默认跳过最后几条：会话文件一直在写，尾巴随时变。把尾巴排除在扫描面之外，
 // 「扫描后有变化」就不会把整批执行打回去。
@@ -400,7 +406,7 @@ json(200, { ok: true, folded: 0, removed: 0, partial: false, note: "这一类已
 				const cleanCheck = verify(measure(rl.lines), measure(cl.lines), { usersMerged: 0, asstRemoved: 0, editsRevoked: 0, thinkRemoved: 0, signatureOnly: true, cleanIds, cleaned: cl.cleaned });
 				if (!cleanCheck.ok) { json(200, { ok: false, reason: "清签名改变了其他内容，已拒绝写盘", checks: cleanCheck.checks }); return; }
 			}
-			const fold = applyFold(cl.lines, cl.lines.map(l => { try { return JSON.parse(l); } catch { return null; } }), chosen, DEFAULTS);
+			const fold = applyFold(cl.lines, cl.lines.map(l => { try { return JSON.parse(l); } catch { return null; } }), chosen, FOLD_OPTS);
 			// 折叠改过内容，重新解析一遍给删除那一步用（行数与顺序都没变，下标仍然对齐）。
 			const foldedEntries = fold.lines.map((l) => { try { return JSON.parse(l); } catch { return null; } });
 			// 按勾选执行，**不重新判断异常**：界面里人勾了 3 条却删了 50 条是不可接受的。
@@ -427,7 +433,9 @@ json(200, { ok: true, folded: 0, removed: 0, partial: false, note: "这一类已
 				],
 			);
 			if (writeVerdict.verdict === "blocked") {
-				json(200, { ok: false, reason: writeVerdict.why, relinkSkipped: rl.skipped, relinkSkipReasons: rl.skipReasons, checks: v.checks });
+				// 2026-12-10：这不再是「失败」。人点了执行，结果就是「这一类没有可做的事」——
+				// 那不是错误，是没有工作。写盘没发生，所以不备份、不改文件，如实说明就够了。
+				json(200, { ok: true, folded: 0, removed: 0, partial: false, note: writeVerdict.why, relinkSkipped: rl.skipped, relinkSkipReasons: rl.skipReasons, sizeMB: Math.round(lines.join(String.fromCharCode(10)).length / 104857.6) / 10 });
 				return;
 			}
 			const stamp = new Date().toISOString().replace(/[:.]/g, "-");
@@ -465,7 +473,7 @@ json(200, { ok: true, folded: 0, removed: 0, partial: false, note: "这一类已
 					json(200, { ok: true, folded: 0, removed: 0, partial: false, note: "文件已变化，且这一类当前没有可折的内容", sizeMB: Math.round(curLines.join(String.fromCharCode(10)).length / 104857.6) / 10 });
 					return;
 				}
-				const healFold = applyFold(curLines, freshEntries, rechosen, DEFAULTS);
+				const healFold = applyFold(curLines, freshEntries, rechosen, FOLD_OPTS);
 				const healEntries = healFold.lines.map((l) => { try { return JSON.parse(l); } catch { return null; } });
 				const healChosen = applyChosen(healFold.lines, healEntries, rechosen);
 				outLines = healChosen.lines;
