@@ -411,7 +411,10 @@ export function createDoctorServer() {
 			if (pendingKinds.size) {
 				const taken = new Set(resolved.filter((a) => !a.aggregate).map((a) => a.entry + ":" + a.block));
 				for (const [kind, need] of pendingKinds) {
-					const pool = findAnomalies(entries, { minBytes: 2048, keepTurns: 3 }).filter((a) => a.kind === kind && a.block !== null);
+					const pool = findAnomalies(entries, { minBytes: 2048, keepTurns: 3 })						// 2026-12-11 真实环境定位：这里曾要求 a.block !== null，于是 block 为 null 的
+						// stale-custom（旧状态快照）全被挡掉 —— 界面上有 5987 条可删，服务端补齐时 pool 为空，
+						// 于是回「这一类已经清理干净」。block 是否 null 只决定走哪条执行路径，不是能不能处理。
+						.filter((a) => a.kind === kind);
 					let got = 0;
 					for (const a of pool) {
 						if (got >= need) break;
@@ -423,7 +426,10 @@ export function createDoctorServer() {
 					}
 			}
 			}
-			if (!resolved.some((a) => !a.aggregate)) {
+						// 2026-12-11 真实环境定位到根因：原来是「没有非聚合项就当无事可做」，
+			// 但聚合行（一行代表几万条）本身就是可执行项 —— 于是界面上有 5987 条可删，
+			// 服务端却说「这一类已经清理干净」。正确的判据是「一个可执行项都没有」。
+			if (resolved.length === 0) {
 				// 这一类已经干净了：不是失败，是没事可做。空手回去比报错更符合「点了就该有结果」。
 json(200, { ok: true, folded: 0, removed: 0, partial: false, note: "这一类已经清理干净，本次没有可处理的内容", sizeMB: Math.round(statSync(target).size / 104857.6) / 10 });
 				return;
@@ -460,6 +466,7 @@ json(200, { ok: true, folded: 0, removed: 0, partial: false, note: "这一类已
 				json(200, { ok: false, reason: "结构判据不通过，已拒绝写盘", checks: v.checks, relinkSkipped: rl.skipped, relinkSkipReasons: rl.skipReasons });
 				return;
 			}
+						if (process.env.SD_DEBUG) console.log(JSON.stringify({ entriesIn: entriesIn.length, expanded: expanded.length, chosen: chosen.length, removed: rm.removed, folded: fold.folded, relinked: rl.relinked, cleaned: cl.cleaned, vok: v.ok }));
 			const changed = rl.relinked > 0 || cl.cleaned > 0 || fold.folded > 0 || rm.removed > 0 || rm.stripped > 0 || rm.rewired > 0 || rm.usersMerged > 0 || rm.asstRemoved > 0 || rm.cascadedEdits > 0 || rm.editsRevoked > 0 || rm.thinkRemoved > 0;
 			const writeVerdict = answerSet(
 				{ changed, relinkSkipped: rl.skipped },
