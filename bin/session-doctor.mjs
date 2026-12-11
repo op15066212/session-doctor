@@ -466,7 +466,6 @@ json(200, { ok: true, folded: 0, removed: 0, partial: false, note: "这一类已
 				json(200, { ok: false, reason: "结构判据不通过，已拒绝写盘", checks: v.checks, relinkSkipped: rl.skipped, relinkSkipReasons: rl.skipReasons });
 				return;
 			}
-						if (process.env.SD_DEBUG) console.log(JSON.stringify({ entriesIn: entriesIn.length, expanded: expanded.length, chosen: chosen.length, removed: rm.removed, folded: fold.folded, relinked: rl.relinked, cleaned: cl.cleaned, vok: v.ok }));
 			const changed = rl.relinked > 0 || cl.cleaned > 0 || fold.folded > 0 || rm.removed > 0 || rm.stripped > 0 || rm.rewired > 0 || rm.usersMerged > 0 || rm.asstRemoved > 0 || rm.cascadedEdits > 0 || rm.editsRevoked > 0 || rm.thinkRemoved > 0;
 			const writeVerdict = answerSet(
 				{ changed, relinkSkipped: rl.skipped },
