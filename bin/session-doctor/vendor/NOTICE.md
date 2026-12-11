@@ -24,7 +24,7 @@
 cd /tmp && npm pack preact@10 htm@3 @tanstack/virtual-core@3.10.9
 # 解包，替换对应文件，再跑：
 node ../../bin/check-ui-script.mjs --selftest
-node ../../bin/check-ui-state.mjs
+node ../../bin/check-ui-e2e.mjs
 ```
 
 许可证原文：`preact.LICENSE` / `htm.LICENSE` / `virtual-core.LICENSE`。
