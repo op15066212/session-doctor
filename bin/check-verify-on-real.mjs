@@ -25,7 +25,7 @@ if (!files.length) {
 let ran = 0, red = 0;
 for (const file of files) {
   const { lines, entries } = await readSession(file);
-  const raw = findAnomalies(entries);
+  const raw = findAnomalies(entries, { keepTurns: 0 });
   if (!raw.length) continue;
   const before = measure(lines);
   const chosen = raw.map((a) => ({ entry: a.entry, block: a.block, kind: a.kind }));
@@ -61,7 +61,7 @@ for (let i = 0; i < 40; i += 1) {
   fixture.push({ type: "message", id: a, parentId: u, timestamp: T2, message: { role: "assistant", content: [{ type: "text", text: "答 " + i }] } });
 }
 const fLines = fixture.map((x) => JSON.stringify(x));
-const fRaw = findAnomalies(fixture);
+const fRaw = findAnomalies(fixture, { keepTurns: 0 });
 ok("自造样本里有孤立思考", fRaw.some((x) => x.kind === KIND.THINKING_ONLY), fRaw.filter((x) => x.kind === KIND.THINKING_ONLY).length + " 条");
 const fBefore = measure(fLines);
 const fChosen = fRaw.map((x) => ({ entry: x.entry, block: x.block, kind: x.kind }));

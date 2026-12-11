@@ -52,7 +52,9 @@ const user = (id, parentId, text) => ({ type: "message", id, parentId, message: 
 const asst = (id, parentId, content) => ({ type: "message", id, parentId, message: { role: "assistant", api: "openai-completions", provider: "test", model: "qwen", content } });
 
 function kindsOf(entries, opts) {
-  return findAnomalies(entries, opts).map((a) => a.kind);
+  // 2026-12-11：默认 keepTurns 改为 3 个大轮后，样本（只有几条消息）会整体落进保护区。
+  // 样本的每条都在「结构上等同老轮次」的位置，所以这里显式 keepTurns: 1；显式传 opts 的样本仍然优先。
+  return findAnomalies(entries, { keepTurns: 0, ...opts }).map((a) => a.kind);
 }
 
 const CASES = [
@@ -167,7 +169,7 @@ const CASES = [
     forbid: KIND.WS_ONLY
   },
   {
-    name: "dup-image：同一张图出现两次（第 2 份起无新信息）",
+    name: "老轮次的重复图：逐张都报 stale-image（摘掉比折叠更能腾上游配额）",
     // 不需要 keepTurns：图片判定在 inScope 之前。
     entries: [
       user("u1", null, "看图"),
@@ -175,7 +177,8 @@ const CASES = [
       asst("a2", "a1", [{ type: "image", data: DOT_PNG, mimeType: "image/png" }])
     ],
     opts: {},
-    expect: KIND.DUP_IMAGE
+    expect: KIND.STALE_IMAGE
+, count: 2
   },
   {
     name: "dup-image 反例：两张不同的图 → 不许报",
@@ -355,7 +358,7 @@ const CASES = [
     forbid: KIND.DUP_SYSTEM
   },
   {
-    name: "dup-image 边界：同一条 message 里两张相同的图 → 必须报 1 条",
+    name: "stale-image 边界：同一条 message 里两张相同的图 → 两张都报",
     // 这条挡的是「按 entry 下标判重」的写法：若只比较 entry 下标，
     // 同一 entry 内的第 2 张会被当成「首次出现」而漏报。
     // 正确判据是按 (entry, block) 组合判「是否首次」。
@@ -364,11 +367,11 @@ const CASES = [
       asst("a1", "u1", [{ type: "image", data: DOT_PNG, mimeType: "image/png" }, { type: "image", data: DOT_PNG, mimeType: "image/png" }])
     ],
     opts: {},
-    expect: KIND.DUP_IMAGE,
-    count: 1
+    expect: KIND.STALE_IMAGE,
+    count: 2
   },
   {
-    name: "dup-image 边界：三张相同的图分三条 message → 必须报 2 条（第 2、3 张）",
+    name: "stale-image 边界：三张相同的图分三条 message → 三张都报",
     entries: [
       user("u1", null, "看图"),
       asst("a1", "u1", [{ type: "image", data: DOT_PNG, mimeType: "image/png" }]),
@@ -376,8 +379,8 @@ const CASES = [
       asst("a3", "u1", [{ type: "image", data: DOT_PNG, mimeType: "image/png" }])
     ],
     opts: {},
-    expect: KIND.DUP_IMAGE,
-    count: 2
+    expect: KIND.STALE_IMAGE,
+    count: 3
   },
   // ===== 冲突样本：一个输入同时命中两类，验的是「谁先 return」=====
   //
@@ -443,7 +446,8 @@ const CASES = [
     ],
     opts: OLD,
     exactly: [KIND.BIG_TEXT, KIND.STALE_IMAGE]
-  },
+  }
+,
   {
     // 2026-12-11 新增的两类长期没有样本，覆盖判据一直红（stale-image / stale-custom）。
     // 状态型 custom 是「当前状态的重复快照」，恢复时只看最新的 —— 留最后 3 条，其余纯累积。

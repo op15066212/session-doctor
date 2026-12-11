@@ -153,6 +153,12 @@ function makeFixture() {
 		// 那才是 CONTEXT_EDIT 判 dup 的条件。不传就只是 250 条普通消息，聚合那条判据永远拿不到 >200 条同类。
 		push("assistant", [{ type: "thinking", thinking: "思考 " + i + " ".repeat(40) }, { type: "text", text: "正文 " + i }], { input: 5, output: 5, totalTokens: 10 }, { ce: true });
 	}
+	// 2026-12-11 用户要求：所有的检测、所有的修复，都跳过最近 3 个大轮（一条 user 消息算一轮）。
+	// 上面那 250 条改写账本必须落在保护区之外 —— 否则整批被挡掉，聚合那条判据永远拿不到样本。
+	for (let i = 0; i < 3; i += 1) {
+		push("user", [{ type: "text", text: "最新第 " + (i + 1) + " 轮" }]);
+		push("assistant", [{ type: "text", text: "收到。" }], { input: 5, output: 2, totalTokens: 7 });
+	}
 	return lines.join("\n") + "\n";
 }
 const fixtureText = makeFixture();

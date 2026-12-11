@@ -30,11 +30,11 @@ for (const hidden of [false, true]) for (const rawSigned of [false, true]) for (
 }
 // Replacement-only fields must be discovered, not merely cleanable through a private API.
 const onlyEdit = [raw([{ type: "text", text: "body" }]), edit(block("changed"))];
-assert.equal(findAnomalies(onlyEdit).filter(a => a.kind === KIND.THINKING_SIGNATURE).length, 1);
+assert.equal(findAnomalies(onlyEdit, { keepTurns: 0 }).filter(a => a.kind === KIND.THINKING_SIGNATURE).length, 1);
 for (const patch of [{ api: "anthropic-messages" }, { api: "openai-responses" }, { provider: "anthropic" }, { model: "claude-sonnet" }, { api: undefined }, { model: "hidden" }]) {
   const es = [raw(block("protected"), patch), edit(block("protected edited"))]; const lines = linesOf(es);
   assert.deepEqual(applyClean(lines, es, selected).lines, lines);
-  assert.equal(findAnomalies(es).some(a => a.kind === KIND.THINKING_SIGNATURE), false);
+  assert.equal(findAnomalies(es, { keepTurns: 0 }).some(a => a.kind === KIND.THINKING_SIGNATURE), false);
 }
 // A later fold must consume cleaned lines, not stale objects that reintroduce signatures.
 const image = { type: "image", mimeType: "image/png", data: "x".repeat(32) };

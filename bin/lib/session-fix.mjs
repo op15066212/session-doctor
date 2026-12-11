@@ -82,7 +82,7 @@ export const RELINKABLE = [KIND.BROKEN_LINK, KIND.REPAIRABLE_COMPACTION, KIND.BR
 export const CLEANABLE = [KIND.THINKING_SIGNATURE];
 
 export const DEFAULTS = {
-  keepTurns: 30,     // 最近 N 轮不折叠
+  keepTurns: 3,     // 最近 N 轮不折叠
   minBytes: 10240,   // 折叠门槛
   head: 3000, tail: 800,
   headThink: 1500, tailThink: 400,
@@ -164,6 +164,9 @@ function inheritedCompactionCandidate(entry, entryById) {
 }
 /** 从尾部数 keepTurns 个 user 消息，它之前的一律算「老轮次」（可折叠）。 */
 export function cutoffIndex(entries, keepTurns) {
+  // keepTurns <= 0 表示「不保护任何轮次」：返回文件尾，全部条目都可处理。
+  // 坏样本靠它把「结构上等同老轮次」的样本放行（2026-12-11）。
+  if (!(keepTurns > 0)) return entries.length;
   let seen = 0;
   for (let i = entries.length - 1; i >= 0; i -= 1) {
     if (entries[i]?.message?.role === "user") {
@@ -499,7 +502,7 @@ const out = [];
         // 上游按「张数」限流（超过 20 张就省略历史图，即 magpie-image-cap 那条提示），
         // 折成占位不减少张数 —— 所以老轮次优先「摘掉」，只有不重复的最近图才折成占位。
         if (inScope) {
-          out.push({ entry: i, block: k, kind: KIND.STALE_IMAGE, bytes: b.data.length, why: "老轮次的图片（最近 " + o.keepTurns + " 轮之外）：摘掉它才腾得出上游的图片张数配额", preview: b.mimeType + " " + Math.round(b.data.length / 1024) + "KB" });
+          out.push({ entry: i, block: k, kind: KIND.STALE_IMAGE, bytes: b.data.length, why: "老轮次的图片（最近 " + o.keepTurns + " 个大轮之外）：摘掉它才腾得出上游的图片张数配额", preview: b.mimeType + " " + Math.round(b.data.length / 1024) + "KB" });
           continue;
         }
         if (o.foldImages === "all" || isDup) {
@@ -515,7 +518,7 @@ const out = [];
       if (b.type === "text" && typeof b.text === "string" && !isFoldedBlock(b) && bytesOf(b.text) > o.minBytes) {
         const ft = foldText(b.text, o, "正文");
 					if (!ft) continue;
-					out.push({ entry: i, block: k, kind: KIND.BIG_TEXT, bytes: ft.saved, why: "老轮次的长正文（最近 " + o.keepTurns + " 轮之外）", preview: clip(b.text) });
+					out.push({ entry: i, block: k, kind: KIND.BIG_TEXT, bytes: ft.saved, why: "老轮次的长正文（最近 " + o.keepTurns + " 个大轮之外）", preview: clip(b.text) });
         continue;
       }
       if (b.type === "thinking" && typeof b.thinking === "string" && !isFoldedBlock(b) && bytesOf(b.thinking) > o.minBytes) {
@@ -633,13 +636,18 @@ const out = [];
   }
   // 统一补内容指纹（2026-12-10）：所有「折某一块」的项都能在执行时按内容定位，
   // 免疫 id 重生成与条目重排 —— 会话开着 pi agent 时正是这样变的。
-  for (const a of out) {
-    if (a.block === null || a.sig) continue;
+  // 2026-12-11 用户要求：落在最近 3 个大轮内的，从一开始就不进入候选 ——
+  // 不是「扫出来再拦一道」，是「它根本不该出现在列表里」。一个 user 消息 = 一个大轮，
+  // cutoffIndex 数的就是 user 消息（不是条目）。之前只有瘦身类看 cut，
+  // 状态快照（stale-custom）、死调用、坏结构修复都不看，于是能改到最近几轮正在用的对话里。
+  // 这一处剔除覆盖全部异常类，以后新增的类也自动进不来。整条在保护区内就整条不算。
+  const candidate = out.filter((a) => a.entry < idx.cut);
+  for (const a of candidate) {
     const e = entries[a.entry];
     const blk = e && e.message && Array.isArray(e.message.content) ? e.message.content[a.block] : null;
     if (blk) a.sig = blockSig(a.kind, blk);
   }
-  return out;
+  return candidate;
 }
 
 

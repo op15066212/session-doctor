@@ -64,7 +64,7 @@ const repeatedRows = [
   { type: "compaction", id: "c2", parentId: "after-c1", firstKeptEntryId: "lost", firstKeptEntryIndex: -1 },
 ];
 const repeatedLines = repeatedRows.map((e) => JSON.stringify(e));
-const repeatedAnomaly = findAnomalies(repeatedRows, {}).find((a) => a.entry === 3);
+const repeatedAnomaly = findAnomalies(repeatedRows, { keepTurns: 0 }).find((a) => a.entry === 3);
 const repeatedRepair = applyRelink(repeatedLines, repeatedRows, repeatedAnomaly ? [{ ...repeatedAnomaly }] : []);
 ok("扫描候选实际驱动重复 compaction 接链", repeatedAnomaly?.repairCandidateId === "keep" && repeatedRepair.relinked === 1 && JSON.parse(repeatedRepair.lines[3]).firstKeptEntryId === "keep", JSON.stringify({ anomaly: repeatedAnomaly, relinked: repeatedRepair.relinked }));
 
@@ -75,7 +75,7 @@ const protectedRows = [
   { type: "compaction", id: "compact", parentId: "compact-parent", firstKeptEntryId: "zero-bridge" },
 ];
 const protectedLines = protectedRows.map((e) => JSON.stringify(e));
-const reported = findAnomalies(protectedRows, {});
+const reported = findAnomalies(protectedRows, { keepTurns: 0 });
 ok("compaction 保留链零 token 不再报可删", !reported.some((a) => a.kind === KIND.ZERO_TOKEN && a.entry === 1));
 const forced = applyRemoval(protectedLines, protectedRows, [{ entry: 1, block: null, kind: KIND.ZERO_TOKEN }]);
 const forcedRows = forced.lines.map((line) => JSON.parse(line));
@@ -84,7 +84,7 @@ const whitespaceProtectedRows = [
   { type: "message", id: "ws-kept", parentId: null, message: { role: "assistant", content: [{ type: "text", text: " " }] } },
   { type: "compaction", id: "ws-compact", parentId: "ws-kept", firstKeptEntryId: "ws-kept" },
 ];
-const whitespaceAnomalies = findAnomalies(whitespaceProtectedRows, {});
+const whitespaceAnomalies = findAnomalies(whitespaceProtectedRows, { keepTurns: 0 });
 ok("compaction 保留链空白正文不再报告为可删", !whitespaceAnomalies.some((a) => a.kind === KIND.WS_ONLY && a.entry === 0));
 const whitespaceForced = applyRemoval(whitespaceProtectedRows.map((e) => JSON.stringify(e)), whitespaceProtectedRows, [{ entry: 0, block: null, kind: KIND.WS_ONLY }]);
 ok("旧客户端空白正文删除请求保留 compaction 起点", whitespaceForced.lines.some((line) => JSON.parse(line).id === "ws-kept"));
@@ -96,7 +96,7 @@ const protectedSystem = [
   { type: "compaction", id: "compact-system", parentId: null, firstKeptEntryId: "system-kept" },
 ];
 const protectedSystemLines = protectedSystem.map((e) => JSON.stringify(e));
-const systemAnomalies = findAnomalies(protectedSystem, {});
+const systemAnomalies = findAnomalies(protectedSystem, { keepTurns: 0 });
 ok("firstKept 保留的重复 system 不报告为可删", !systemAnomalies.some((a) => a.kind === KIND.DUP_SYSTEM && protectedSystem[a.entry]?.id === "system-kept"));
 const staleSystemRemoval = applyRemoval(protectedSystemLines, protectedSystem, [{ entry: 0, block: null, kind: KIND.DUP_SYSTEM }]);
 ok("旧客户端重复 system 删除请求保留 compaction 起点", staleSystemRemoval.lines.some((line) => JSON.parse(line).id === "system-kept"));
