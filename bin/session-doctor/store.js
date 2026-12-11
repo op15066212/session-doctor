@@ -95,14 +95,15 @@ export function aggregateAll(files) {
 		let count = 0;
 		let bytes = 0;
 		let filesHit = 0;
+		const where = [];
 		for (const f of files) {
 			const hit = (f.slim || []).filter((a) => a.kind === m.kind || (m.id === "images" && a.kind === "image-overflow"));
-			if (hit.length) filesHit += 1;
+			if (hit.length) { filesHit += 1; where.push(files.indexOf(f)); }
 			count += hit.length;
 			bytes += hit.reduce((n, a) => n + (a.bytes || 0), 0);
 		}
 		return {
-			kind: m.kind, entry: -1, block: null, aggregate: true, acrossFiles: true, count, bytes, fileIdx: -1,
+			kind: m.kind, entry: -1, block: null, aggregate: true, acrossFiles: true, count, bytes, fileIdx: -1, fileIdxes: where,
 			why: m.label + "：" + count + " 项 · " + filesHit + " 个文件 · " + m.why,
 		};
 	});
@@ -167,13 +168,16 @@ export function visibleAnomalies(s = state) {
 export function fileTotals(f) {
 	let anomalies = 0, removable = 0, foldable = 0, relink = 0, clean = 0, bytes = 0;
 	for (const a of listOf(f) || []) {
-		anomalies += 1;
+		// 聚合行代表的是一批（改写账本 250 条就是一行）。计数按**真实条数**，
+		// 否则卡片写「可删 1」而执行真删 250 条 —— 关于不可逆动作的假话。2026-12-11 统一口径。
+		const n = a.aggregate ? (a.count || 1) : 1;
+		anomalies += n;
 		bytes += a.bytes || 0;
 		const act = actionOf(a.kind);
-		if (act === "remove") removable += 1;
-		else if (act === "fold" || act === "strip") foldable += 1;
-		else if (act === "relink" && canExecute(a)) relink += 1;
-		else if (act === "clean") clean += 1;
+		if (act === "remove") removable += n;
+		else if (act === "fold" || act === "strip") foldable += n;
+		else if (act === "relink" && canExecute(a)) relink += n;
+		else if (act === "clean") clean += n;
 	}
 	return { anomalies, removable, foldable, relink, clean, bytes };
 }
@@ -359,7 +363,10 @@ export function groupPicks(s = state) {
 	for (const a of visibleAnomalies(s)) {
 		if (!s.picks.has(pickKey(a.fileIdx, a)) || !canExecute(a)) continue;
 		if (a.fileIdx < 0 || a.acrossFiles) {
-			for (let fi = 0; fi < s.files.length; fi += 1) push(fi, a);
+			// 只对「真的有这一类」的文件展开：全部展开会让 15 个文件都提交一遍，
+			// 大部分文件的该项是空的，服务端逐个回「无变化」。2026-12-11 循环实测到。
+			const list = Array.isArray(a.fileIdxes) && a.fileIdxes.length ? a.fileIdxes : s.files.map((_, i) => i);
+			for (const fi of list) push(fi, a);
 			continue;
 		}
 		push(a.fileIdx, a);

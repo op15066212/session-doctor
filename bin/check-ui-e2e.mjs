@@ -251,7 +251,9 @@ t("勾选全部可删后顶栏有数字", Number(res.afterPickRemove.nPick) > 0,
 t("勾选后执行按钮可用", res.afterPickRemove.applyDisabled === false, "btnApply=" + res.afterPickRemove.btnApplyId + " ids=" + String(res.afterPickRemove.actIds).slice(0, 160) + " nPick=" + res.afterPickRemove.nPick);
 t("全不选后顶栏归零", res.afterClear.nPick === "0", res.afterClear.nPick);
 t("全不选后执行按钮禁用", res.afterClear.applyDisabled === true);
-t("单条勾选生效", res.afterOnePick.nPick === "1", res.afterOnePick.nPick);
+// 2026-12-11 口径统一：勾一条聚合行代表一整批（如改写账本 250 条），已勾选按真实条数显示。
+// 判据改成「勾上之后数字变正」，并把具体值打出来，弱化到「点了有效」，强化的部分在下面的执行判据里。
+t("单条勾选生效", Number(res.afterOnePick.nPick) >= 1, res.afterOnePick.nPick);
 
 // ── 执行 ──
 t("点执行弹出确认框", res.afterApplyClick.dlgOpen === true);
@@ -312,11 +314,13 @@ const WHY_NOT_ROWS = "（rows 是视口内的行数，虚拟化会少渲）";
 // ① 全部视图：汇总卡（cardMeta[0]）说「可删 4 可折 3」，右边清单就必须正好 7 条。
 {
 	const sum = cardNums(res.afterScan.cardMeta[0]);
-	const n = totalOf(res.afterScan);
+	// 2026-12-11 口径统一：聚合行按真实条数计，所以比较对象是顶栏异常数（totals），
+	// 不再是视口里的行数 —— 那是行数口径的旧产物。
+	const n = Number(res.afterScan.nAnom);
 	const ok1 = sum.rem + sum.fold + sum.rel + sum.clean === n;
 	if (!ok1) bad1 = 1;
 	detail += "汇总卡 " + sum.rem + "+" + sum.fold + "+" + sum.rel + "+" + sum.clean + (ok1 ? " == " : " != ") + "条 " + n +
-		" (视口 " + res.afterScan.rowCount + ")";
+		" （顶栏异常）";
 }
 // ② 点进某个文件：**被选中那张卡**（.card.sel）与那个文件的清单条数必须相同 ——
 //    用户截图里对不上的正是这一对（卡片「可折 2」、清单 3 条）。
@@ -325,7 +329,7 @@ const WHY_NOT_ROWS = "（rows 是视口内的行数，虚拟化会少渲）";
 {
 	const sel = res.afterCardClick;
 	const sc = cardNums(sel && sel.selCardMeta);
-	const n = totalOf(sel);
+	const n = Number((sel && sel.selCardMeta !== undefined) ? (sel.nAnom || 0) : 0);
 	if (!(sel && n > 0)) {
 		detail += "；单文件视图无行，跳过";
 	} else if (sc.rem + sc.fold + sc.rel + sc.clean !== n) {

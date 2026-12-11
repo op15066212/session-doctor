@@ -259,7 +259,7 @@ async function doApply() {	if (applying) return;
 					lines.push('<span class="no">✕ 部分失败</span>  ' + g.name.slice(0, 30) + "  " + outcome + "；" + (reasons || "部分断链未修复"));
 				} else {
 					lines.push('<span class="ok">✓ 执行完成</span>  ' + g.name.slice(0, 30) +
-						"  " + g.sizeMB + " → " + r.sizeMB + " MB   " + outcome + "   备份 " + r.backup);
+						"  " + g.sizeMB + " → " + r.sizeMB + " MB   " + outcome + "   " + (r.backup ? "备份 " + r.backup : "未写盘"));
 				}
 			} else if (r.stale && !g.__retried) {
 				// 自愈：文件在扫描后变过。不让人看到「拒绝」，重新扫一次再提交同样意图。
