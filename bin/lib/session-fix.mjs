@@ -306,6 +306,24 @@ function isFoldedBlock(b) {
 	return false;
 }
 
+/** 折叠一段文本。返回 { next, saved }，saved 是**真实**省下的字节数（<=0 表示不值得折）。
+ * 2026-12-11：判定与执行必须用同一个算法。原来判定按固定 3000/800 字符切片估算，
+ * 原文不足时切出全文，差值算出 -612 这种负数 —— 界面上「可省 -612」就是这么来的。
+ */
+function foldText(s, o, label) {
+	if (typeof s !== "string") return null;
+	const buf = Buffer.from(s, "utf8");
+	const cap = Math.max(400, Math.floor(o.minBytes / 3));
+	if (buf.length <= cap) return null;
+	const hB = Math.min(3000, Math.max(120, Math.floor(buf.length / 4)));
+	const tB = Math.min(800, Math.max(80, Math.floor(buf.length / 16)));
+	const head = buf.subarray(0, hB).toString("utf8").replace(/\uFFFD+$/, "");
+	const tail = buf.subarray(buf.length - tB).toString("utf8").replace(/^\uFFFD+/, "");
+	const next = head + "…［已折叠" + label + " " + (buf.length - hB - tB) + " 字，原 " + buf.length + " 字］…" + tail;
+	const saved = buf.length - Buffer.byteLength(next, "utf8");
+	if (saved <= 0) return null;
+	return { next, saved };
+}
 export function findAnomalies(entries, opts = {}) {
   const o = { ...DEFAULTS, ...opts };
   // 两段：算一次，然后只读判定。check-index-readonly.mjs 静态看着这条边界。
@@ -326,6 +344,15 @@ export function judgeEntries(entries, o, idx) {
   const { ids, entryById, lastEditIdx, lastSystem, deadCalls, assistantsByParent, imageFirstAt, compactionProtectedIds, cut } = idx;
   const out = [];
   for (let i = 0; i < entries.length; i += 1) {
+		// 2026-12-11 分析真实会话：compaction 占 94MB 里的 23.23MB（25%）。
+		// 每次压缩存一份完整摘要，旧的会被更新的取代；老轮次的摘要折成头尾即可。
+		const ce = entries[i];
+		if (ce && ce.type === "compaction" && typeof ce.summary === "string") {
+			const sb = bytesOf(ce.summary);
+			if (sb > o.minBytes && ce.summary.indexOf(FOLD_MARK) < 0) {
+				out.push({ entry: i, block: -1, kind: KIND.BIG_TEXT, bytes: sb - bytesOf(ce.summary.slice(0, o.head) + ce.summary.slice(-o.tail)), why: "老轮次的压缩摘要（被后续摘要取代，只留头尾）", preview: "compaction" });
+			}
+		}
     const e = entries[i];
     if (!e) {
       out.push({ entry: i, block: null, kind: KIND.BAD_LINE, bytes: bytesOf(""), why: "这一行不是合法 JSON，读不出条目" });
@@ -461,11 +488,15 @@ export function judgeEntries(entries, o, idx) {
       }
       if (!inScope) continue;
       if (b.type === "text" && typeof b.text === "string" && !isFoldedBlock(b) && bytesOf(b.text) > o.minBytes) {
-        out.push({ entry: i, block: k, kind: KIND.BIG_TEXT, bytes: bytesOf(b.text) - bytesOf(b.text.slice(0, o.head) + b.text.slice(-o.tail)), why: "老轮次的长正文（最近 " + o.keepTurns + " 轮之外）", preview: clip(b.text) });
+        const ft = foldText(b.text, o, "正文");
+					if (!ft) continue;
+					out.push({ entry: i, block: k, kind: KIND.BIG_TEXT, bytes: ft.saved, why: "老轮次的长正文（最近 " + o.keepTurns + " 轮之外）", preview: clip(b.text) });
         continue;
       }
       if (b.type === "thinking" && typeof b.thinking === "string" && !isFoldedBlock(b) && bytesOf(b.thinking) > o.minBytes) {
-        out.push({ entry: i, block: k, kind: KIND.BIG_THINKING, bytes: bytesOf(b.thinking) - bytesOf(b.thinking.slice(0, o.headThink) + b.thinking.slice(-o.tailThink)), why: "老轮次的长思考", preview: clip(b.thinking) });
+        const fh = foldText(b.thinking, o, "思考");
+					if (!fh) continue;
+					out.push({ entry: i, block: k, kind: KIND.BIG_THINKING, bytes: fh.saved, why: "老轮次的长思考", preview: clip(b.thinking) });
         continue;
       }
       if (b.type === "toolCall" && b.arguments && typeof b.arguments === "object" && !isFoldedBlock(b)) {
@@ -1326,6 +1357,12 @@ export function applyFold(lines, entries, chosen, opts = {}) {
   };
   for (let i = 0; i < entries.length; i += 1) {
     const e = entries[i];
+		// 顶层字段折叠（compaction.summary）：block = -1。必须放在 applyFold 里，不能放 applyStripBlocks。
+		const topA = byKey.get(i + ":-1");
+		if (topA && e && typeof e.summary === "string") {
+			const nextTop = foldStr(e.summary, o.head, o.tail, "正文");
+			if (nextTop) { e.summary = nextTop; folded += 1; out.push(JSON.stringify(e)); continue; }
+		}
     const content = e?.message?.content;
     if (!e || !Array.isArray(content)) { out.push(lines[i]); continue; }
     let changed = false;
