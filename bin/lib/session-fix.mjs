@@ -54,6 +54,10 @@ export const KIND = {
   // 老轮次的图片：上游按「张数」限流（超过 20 张就省略历史图，magpie-image-cap 那条提示），
   // 折成占位不减少张数，只有真的把块摘掉才能腾出配额。
   STALE_IMAGE: "stale-image",
+  // 状态型 custom 条目的旧快照：goal-state / codemode-store / codemode-usage。
+  // 2026-12-11 分析真实会话：goal-state 一条会话 27993 条、30.98MB，占该文件 34%。
+  // 它是「当前状态」的快照，只有最后几条有意义，历史快照是纯粹的累积。
+  STALE_CUSTOM: "stale-custom",
   THINKING_SIGNATURE: "thinking-signature",
   // 上下文改写账本（2026-11-26 用户实测：一个插件给**每条** assistant 追加一条
   // 「去掉 thinking 的整条 content 复制」，14.9 万条、305MB，占该文件 87%）。
@@ -67,7 +71,7 @@ export const KIND = {
 };
 
 /** 删除类：整条 entry 从文件里去掉。 */
-export const REMOVABLE = [KIND.ZERO_TOKEN, KIND.DUP_SYSTEM, KIND.DANGLING_EDIT, KIND.THINKING_ONLY, KIND.WS_ONLY, KIND.CONTEXT_EDIT, KIND.CONTEXT_EDIT_STALE];
+export const REMOVABLE = [KIND.STALE_CUSTOM, KIND.ZERO_TOKEN, KIND.DUP_SYSTEM, KIND.DANGLING_EDIT, KIND.THINKING_ONLY, KIND.WS_ONLY, KIND.CONTEXT_EDIT, KIND.CONTEXT_EDIT_STALE];
 /** 摘块类：只去掉命中的块，条目本身留下（pi 的 assistant 一条里同时有 thinking/text/toolCall）。 */
 export const STRIPPABLE = [KIND.UNRESOLVED_TOOLCALL, KIND.STALE_IMAGE];
 /** 折叠类：块内内容缩成「头 + 尾 + 标记」，块本身保留（结构不变）。 */
@@ -345,7 +349,21 @@ export function findAnomalies(entries, opts = {}) {
  */
 export function judgeEntries(entries, o, idx) {
   const { ids, entryById, lastEditIdx, lastSystem, deadCalls, assistantsByParent, imageFirstAt, compactionProtectedIds, cut } = idx;
-  const out = [];
+  		// 状态型 custom：只留每个 customType 的最后 KEEP 条，其余是纯累积。
+		// 2026-12-11 真实会话：goal-state 27993 条 / 30.98MB（占该文件 34%）。
+		// 它们不是历史内容，是「当前状态」的重复快照 —— 恢复时只看最新的。
+const out = [];
+		const KEEP_CUSTOM = 3;
+		const STATE_CUSTOM = new Set(["goal-state", "codemode-store", "codemode-usage", "pi-deck-goal-mode"]);
+		const customSeen = new Map();
+		for (let ci = entries.length - 1; ci >= 0; ci -= 1) {
+			const ce2 = entries[ci];
+			if (!ce2 || ce2.type !== "custom" || !STATE_CUSTOM.has(ce2.customType)) continue;
+			const seenN = (customSeen.get(ce2.customType) || 0) + 1;
+			customSeen.set(ce2.customType, seenN);
+			if (seenN <= KEEP_CUSTOM) continue;
+			out.push({ entry: ci, block: null, kind: KIND.STALE_CUSTOM, bytes: bytesOf(JSON.stringify(ce2)), why: "老的状态快照（" + ce2.customType + " 只保留最后 " + KEEP_CUSTOM + " 条）", preview: ce2.customType });
+		}
   for (let i = 0; i < entries.length; i += 1) {
 		// 2026-12-11 分析真实会话：compaction 占 94MB 里的 23.23MB（25%）。
 		// 每次压缩存一份完整摘要，旧的会被更新的取代；老轮次的摘要折成头尾即可。
