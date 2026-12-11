@@ -31,7 +31,7 @@ import { createServer } from "node:http";
 import { readFileSync, readdirSync, statSync, existsSync } from "node:fs";
 import { join, resolve, sep, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
-import { exec } from "node:child_process";
+import { exec, spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
 import { answerSet } from './lib/three-layer.mjs';
@@ -216,7 +216,7 @@ async function scanOne(f) {
 		slim: findAnomalies(scanScope, { minBytes: 2048, keepTurns: 3 })
 			.filter((a) => FOLDABLE.includes(a.kind))
 			.sort((x, y) => y.bytes - x.bytes)
-			.slice(0, 500)
+			
 			.map((a) => ({ ...withCandidateId(a, entries), group: groupOf(a.kind) })),
 			saveBytes: anomalies.reduce((n, a) => n + a.bytes, 0),
 		};
@@ -435,7 +435,7 @@ json(200, { ok: true, folded: 0, removed: 0, partial: false, note: "这一类已
 			if (writeVerdict.verdict === "blocked") {
 				// 2026-12-10：这不再是「失败」。人点了执行，结果就是「这一类没有可做的事」——
 				// 那不是错误，是没有工作。写盘没发生，所以不备份、不改文件，如实说明就够了。
-				json(200, { ok: true, folded: 0, removed: 0, partial: false, note: writeVerdict.why, relinkSkipped: rl.skipped, relinkSkipReasons: rl.skipReasons, sizeMB: Math.round(lines.join(String.fromCharCode(10)).length / 104857.6) / 10 });
+				json(200, { ok: true, folded: 0, removed: 0, partial: false, note: writeVerdict.why, relinkSkipped: rl.skipped, relinkSkipReasons: rl.skipReasons, backup: null, sizeMB: Math.round(lines.join(String.fromCharCode(10)).length / 104857.6) / 10 });
 				return;
 			}
 			const stamp = new Date().toISOString().replace(/[:.]/g, "-");
@@ -580,8 +580,13 @@ export async function pingDoctor(port = PORT) {
 
 function openBrowser(link) {
 	if (NO_OPEN) return;
-	const cmd = process.platform === "win32" ? 'start "" "' + link + '"' : (process.platform === "darwin" ? 'open "' + link + '"' : 'xdg-open "' + link + '"');
-	exec(cmd, () => undefined);
+	// 不拼 shell 字符串（Semgrep 审出的命令注入面）：参数走数组，不经过 cmd.exe。
+	// link 是内部拼的 http://127.0.0.1:<port>/，即便如此也不该留一个「谁调用谁负责转义」的口子。
+	try {
+		const opener = process.platform === "win32" ? "rundll32" : process.platform === "darwin" ? "open" : "xdg-open";
+		const args = process.platform === "win32" ? ["url.dll,FileProtocolHandler", link] : [link];
+		spawn(opener, args, { detached: true, stdio: "ignore" }).unref();
+	} catch { /* 打不开浏览器不影响本地服务 */ }
 }
 
 // ── CLI：只有直接跑这个文件时才执行；被桌面版 import 时不执行任何副作用 ──

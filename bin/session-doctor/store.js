@@ -89,6 +89,24 @@ export const SHAKE_MODES = [
 	{ id: "thinking", kind: "big-thinking", label: "思考", why: "长思考折成头尾，正文结构不动" },
 ];
 
+/** 全库四行：每行代表所有文件的同一类。fileIdx=-1 表示跨文件，执行时展开成每个档一项。 */
+export function aggregateAll(files) {
+	return SHAKE_MODES.map((m) => {
+		let count = 0;
+		let bytes = 0;
+		let filesHit = 0;
+		for (const f of files) {
+			const hit = (f.slim || []).filter((a) => a.kind === m.kind || (m.id === "images" && a.kind === "image-overflow"));
+			if (hit.length) filesHit += 1;
+			count += hit.length;
+			bytes += hit.reduce((n, a) => n + (a.bytes || 0), 0);
+		}
+		return {
+			kind: m.kind, entry: -1, block: null, aggregate: true, acrossFiles: true, count, bytes, fileIdx: -1,
+			why: m.label + "：" + count + " 项 · " + filesHit + " 个文件 · " + m.why,
+		};
+	});
+}
 /** 把当前文件的 slim 按四类汇总成四行。没有实例的类照样出现（0 项），让人一眼看到比例。 */
 export function aggregateRows(f) {
 	if (!f) return [];
@@ -123,6 +141,9 @@ function scopeOf(s = state) {
 /** 当前视图要显示的异常（每条带 fileIdx / fileName）。 */
 export function visibleAnomalies(s = state) {
 	if (s.cur === ALL) {
+		// 第三页在「全部会话」下只给四行（全库按类合并）。
+		// 2026-12-11 用户实测：每档 4 行 × 15 档 = 60 行，既重复又难读，还与「大体积清理」重叠。
+		if (page === PAGE.SHAKE) return aggregateAll(s.files);
 		const out = [];
 		s.files.forEach((f, fi) => {
 			for (const a of listOf(f)) out.push({ ...a, fileIdx: fi, fileName: f.name });
@@ -272,13 +293,14 @@ export function toggleActions(acts) {
 
 /** 全选 / 全不选（当前视图，包含所有异常类型，含只报告项）。 */
 export function toggleAll() {
-	const want = [];
-	for (const [f, fi] of scopeOf()) for (const a of listOf(f) || []) want.push([fi, a]);
+	// 用 visibleAnomalies 而不是 listOf：界面渲染的是 visibleAnomalies（含跨档聚合行），
+	// 两边不同源就会出现「全选点了却没勾上」（2026-12-11 用户实测：已勾选 0、可折 2159）。
+	const want = visibleAnomalies(state);
 	if (!want.length) return;
-	const all = want.every(([fi, a]) => state.picks.has(pickKey(fi, a)));
+	const all = want.every((a) => state.picks.has(pickKey(a.fileIdx, a)));
 	const next = new Set(state.picks);
-	for (const [fi, a] of want) {
-		const key = pickKey(fi, a);
+	for (const a of want) {
+		const key = pickKey(a.fileIdx, a);
 		if (all) next.delete(key); else next.add(key);
 	}
 	setState({ picks: next });
@@ -286,13 +308,12 @@ export function toggleAll() {
 
 /** 勾选/取消某一类（当前视图作用域）。已经是全选就整类取消，否则整类勾上。 */
 export function toggleKind(kind) {
-	const hit = [];
-	for (const [f, fi] of scopeOf()) for (const a of listOf(f) || []) if (a.kind === kind && canExecute(a)) hit.push([fi, a]);
+	const hit = visibleAnomalies(state).filter((a) => a.kind === kind && canExecute(a));
 	if (!hit.length) return;
-	const all = hit.every(([fi, a]) => state.picks.has(pickKey(fi, a)));
+	const all = hit.every((a) => state.picks.has(pickKey(a.fileIdx, a)));
 	const next = new Set(state.picks);
-	for (const [fi, a] of hit) {
-		const k = pickKey(fi, a);
+	for (const a of hit) {
+		const k = pickKey(a.fileIdx, a);
 		if (all) next.delete(k); else next.add(k);
 	}
 	setState({ picks: next });
@@ -302,38 +323,44 @@ export function toggleKind(kind) {
 /** 当前视图中已勾选但缺少安全修复来源的异常。全选照常勾选，执行前显式说明这些项被跳过。 */
 export function unavailablePicks(s = state) {
 	const out = [];
-	scopeOf(s).forEach(([f, fi]) => {
-		for (const a of listOf(f) || []) {
-			if (s.picks.has(pickKey(fi, a)) && !canExecute(a)) out.push({ file: f.name, anomaly: a });
-		}
-	});
+	for (const a of visibleAnomalies(s)) {
+		if (s.picks.has(pickKey(a.fileIdx, a)) && !canExecute(a)) out.push({ file: a.fileName, anomaly: a });
+	}
 	return out;
 }
 
 export function groupPicks(s = state) {
 	const byFile = new Map();
-	scopeOf(s).forEach(([f, fi]) => {
-		const hit = listOf(f).filter((a) => s.picks.has(pickKey(fi, a)) && canExecute(a));
-		if (!hit.length) return;
-		byFile.set(fi, {
-			index: fi,
-			path: f.path,
-			name: f.name,
-			sizeMB: f.sizeMB,
-			snapshot: f.snapshot,
-			// 聚合项（aggregate: entry=-1）走 all:true：服务端自己重新判定该类全部。
-			// 界面**不传**上万条下标 —— 那既超请求体上限，又把判定复制到界面上（判定只能一处）。
-			entries: hit.map((a) => (a.aggregate
-				? { entry: -1, block: null, kind: a.kind, aggregate: true, anomalyId: a.anomalyId }
-				: { entry: a.entry, block: a.block, kind: a.kind, ...(typeof a.anomalyId === "string" ? { anomalyId: a.anomalyId } : {}), ...(typeof a.sig === "string" ? { sig: a.sig } : {}), ...(typeof a.repairCandidateId === "string" ? { repairCandidateId: a.repairCandidateId } : {}) })),
-			// 计数：聚合项算它代表的**真实条数**，不是 1。
-			// 否则确认框写「将删 1 条」而实际删 12 万条 —— 那是假话，而且是关于不可逆动作的假话。
-			rem: hit.filter((a) => actionOf(a.kind) === "remove").reduce((n, a) => n + (a.aggregate ? a.count : 1), 0),
-			relink: hit.filter((a) => actionOf(a.kind) === "relink").reduce((n, a) => n + (a.aggregate ? a.count : 1), 0),
-			clean: hit.filter((a) => actionOf(a.kind) === "clean").reduce((n, a) => n + (a.aggregate ? a.count : 1), 0),
-			fold: hit.filter((a) => actionOf(a.kind) !== "remove").reduce((n, a) => n + (a.aggregate ? a.count : 1), 0),
-			bytes: hit.reduce((n, a) => n + (a.bytes || 0), 0),
-		});
-	});
+	const push = (fi, a) => {
+		const f = s.files[fi];
+		if (!f) return;
+		if (!byFile.has(fi)) {
+			byFile.set(fi, {
+				index: fi, path: f.path, name: f.name, sizeMB: f.sizeMB, snapshot: f.snapshot,
+				entries: [], rem: 0, relink: 0, clean: 0, fold: 0, bytes: 0,
+			});
+		}
+		const g = byFile.get(fi);
+		const entry = a.aggregate
+			? { entry: -1, block: null, kind: a.kind, aggregate: true, anomalyId: a.anomalyId }
+			: { entry: a.entry, block: a.block, kind: a.kind, ...(typeof a.anomalyId === "string" ? { anomalyId: a.anomalyId } : {}), ...(typeof a.sig === "string" ? { sig: a.sig } : {}), ...(typeof a.repairCandidateId === "string" ? { repairCandidateId: a.repairCandidateId } : {}) };
+		g.entries.push(entry);
+		const n = a.aggregate ? a.count : 1;
+		if (actionOf(a.kind) === "remove") g.rem += n;
+		else if (actionOf(a.kind) === "relink") g.relink += n;
+		else if (actionOf(a.kind) === "clean") g.clean += n;
+		else g.fold += n;
+		g.bytes += a.bytes || 0;
+	};
+	// 与界面同源：visibleAnomalies（含跨档聚合行）。
+	// 跨档行（fileIdx=-1）展开成「每个文件一项同类聚合」——界面一行，服务端逐档执行。
+	for (const a of visibleAnomalies(s)) {
+		if (!s.picks.has(pickKey(a.fileIdx, a)) || !canExecute(a)) continue;
+		if (a.fileIdx < 0 || a.acrossFiles) {
+			for (let fi = 0; fi < s.files.length; fi += 1) push(fi, a);
+			continue;
+		}
+		push(a.fileIdx, a);
+	}
 	return [...byFile.values()];
 }
