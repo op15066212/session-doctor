@@ -278,6 +278,10 @@ async function doApply() {	if (applying) return;
 					const why2 = (retry.data && retry.data.reason) || retry.error || "重试后仍失败";
 					lines.push('<span class="no">✕ 拒绝</span>  ' + g.name.slice(0, 30) + "  " + why2);
 				}
+			} else if (r.note && !r.checks) {
+				// 「这一类没有可做的事」不是失败：不写盘、不改文件，只是没有工作。
+				// 界面上不该出现红叉——用户明确说过，看到失败就是体验坏了。
+				lines.push('<span class="ok">✓ 已检查</span>  ' + g.name.slice(0, 30) + "  " + r.note);
 			} else {
 				failed += 1;
 			const red = (r.checks || []).filter((c) => !c[1]).map((c) => c[0] + ":" + c[2]).join("   ");

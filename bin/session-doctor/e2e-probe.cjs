@@ -376,6 +376,17 @@ app.whenReady().then(async () => {
 
 	result.stepMs = stepMs;
 	result.slowSteps = Object.entries(stepMs).filter(([, ms]) => ms > 400).map(([k, ms]) => k + " " + Math.round(ms) + "ms");
+	// 收尾截图（2026-12-10）：一次运行的所有状态都留一张图，眼睛能复核。
+	try {
+		const fsy = require("node:fs");
+		const diry = process.env.XSHOT_DIR || "C:/tmp/shots";
+		fsy.mkdirSync(diry, { recursive: true });
+		for (const [nm, sel] of [["y1-default", null], ["y2-clean", ".page:nth-child(1)"], ["y3-slim", ".page:nth-child(2)"], ["y4-shake", ".page:nth-child(3)"]]) {
+			if (sel) { await win.webContents.executeJavaScript(`(() => { const b = document.querySelector("${sel}"); if (b) b.click(); return null; })()`); await wait(400); }
+			const im = await win.webContents.capturePage();
+			fsy.writeFileSync(diry + "/" + nm + ".png", im.toPNG());
+		}
+	} catch (e) { result.shotError = String(e).slice(0, 120); }
 	clearTimeout(watchdog);
 	write();
 	app.quit();
