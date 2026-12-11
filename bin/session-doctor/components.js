@@ -76,7 +76,7 @@ export function WarnBar({ state }) {
 }
 
 /* ── 统计条 + 状态点 ───────────────────────────── */
-export function StatusBar({ state, onOpenSlim }) {
+export function StatusBar({ state }) {
 	const t = totals(state);
 	const p = picked(state);
 	const scanned = state.files.length > 0;
@@ -91,7 +91,7 @@ export function StatusBar({ state, onOpenSlim }) {
 			<span class="stat"><i>文件</i><b id="nFiles">${scanned ? t.files : "—"}</b></span>
 			<span class="stat"><i>异常</i><b id="nAnom">${scanned ? t.anomalies : "—"}</b></span>
 			<span class="stat"><i>可省</i><b id="nSave">${scanned ? fmtMB(t.bytes) : "—"}</b></span>
-			<span class="stat slimstat" title="会话瘦身：只折叠，不删会话" onClick=${onOpenSlim}><i>可瘦身</i><b id="nSlim">${scanned ? fmtMB((state.files || []).reduce((n, f) => n + (f.slim || []).reduce((m, r) => m + r.bytes, 0), 0)) : "—"}</b></span>
+			
 			<span class="stat accent"><i>已勾选</i><b id="nPick">${p.n}</b></span>
 			<span class="spacer"></span>
 			<span class="phase">

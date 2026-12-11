@@ -447,10 +447,13 @@ export function judgeEntries(entries, o, idx) {
       if (b.type === "image" && typeof b.data === "string" && o.foldImages !== "none" && b.foldedFrom === undefined) {
         // 只读：查预先算好的表，不对图片内容重复求哈希（大图会话里这一句是热点）。
         const isDup = imageFirstAt.get(i + ":" + k) !== i + ":" + k;
-        if (o.foldImages === "all" || isDup) {
+        // 2026-12-11 用户要求：老轮次的大图要能清（模型早已看过）。
+		// 原来只折「重复图」，于是 94MB 那个会话的 15 张大图（5.5MB）一张都不折。
+		// inScope = 最近 keepTurns 轮之外，与正文/思考同一口径。
+		if (o.foldImages === "all" || isDup || inScope) {
           out.push({
             entry: i, block: k, kind: KIND.DUP_IMAGE, bytes: b.data.length,
-            why: isDup ? "同一张图在这一会话里出现过（第 2 份起无新信息）" : "老轮次的图片（模型早已看过）",
+            why: isDup ? "同一张图在这一会话里出现过（第 2 份起无新信息）" : "老轮次的图片（最近 3 轮之外，模型早已看过）",
             preview: b.mimeType + " " + Math.round(b.data.length / 1024) + "KB",
           });
         }
