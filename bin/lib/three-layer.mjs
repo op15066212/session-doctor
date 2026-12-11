@@ -1,5 +1,12 @@
 // 三层骨架：执行链、非单调裁决、许愿到承诺。零依赖，纯函数。
 //
+// 修订 2026-12-11（审查时推翻旧结论，留痕）：
+//   · meta 愿望不再豁免——旧版让它「没有证伪条件也留在议程上、永不撤回」，
+//     与后来的唯一元理论「所有话都可废止」冲突。现在它与普通愿望同一套规则。
+//   · answerSet 的规则抛错不再静默放行，改为第三种结果 unknown（未验证）。
+//   · hasWitness 的期望退出码从「只认 0/1」放宽到任意非负整数。
+//   · deadLetter 的 supersededBy 不再恒为 null：填本次被谁替代（没有替代者为 null）。
+//
 // 唯一编辑出处是本文件；另外两处是逐字节副本，用 SHA-256 核对。
 // 分工：本文件不判定业务对错，只提供三种形状——
 //   1) runStages：观察→裁决→行动→复核，状态可导出、可从断点续跑；
@@ -17,20 +24,33 @@ export function hasWitness(falsifier) {
   if (!falsifier || typeof falsifier !== 'object') return false;
   const { cmd, expectRc } = falsifier;
   if (typeof cmd !== 'string' || cmd.trim() === '') return false;
-  return expectRc === 0 || expectRc === 1;
+  return Number.isInteger(expectRc) && expectRc >= 0;
 }
 
 export function answerSet(item, rules = []) {
   const blockedBy = [];
+  const unknownBy = [];
   for (const r of rules) {
     let hit = false;
-    try { hit = r.when(item) === true; } catch (e) { hit = false; }
+    try {
+      hit = r.when(item) === true;
+    } catch (e) {
+      // 规则自己坏了既不能算命中，也不能当成「没命中」静默放行：记一条未验证。
+      unknownBy.push({ id: r.id, why: '规则抛错，未验证：' + String(e && e.message ? e.message : e) });
+      continue;
+    }
     if (hit) blockedBy.push({ id: r.id, why: r.why });
   }
+  const verdict = blockedBy.length ? 'blocked' : unknownBy.length ? 'unknown' : 'allowed';
   return {
-    verdict: blockedBy.length ? 'blocked' : 'allowed',
+    verdict,
     blockedBy,
-    why: blockedBy.length ? blockedBy.map((b) => b.why).join('；') : '没有规则命中',
+    unknownBy,
+    why: blockedBy.length
+      ? blockedBy.map((b) => b.why).join('；')
+      : unknownBy.length
+        ? unknownBy.map((u) => u.why).join('；')
+        : '没有规则命中',
   };
 }
 
@@ -70,7 +90,8 @@ export function commit(wishes, { budget = Infinity, at = null } = {}) {
   const eligible = order.filter((w) => {
     const why = !hasWitness(w.falsifier) ? '没有证伪条件' : (w.cost ?? 0) > budget ? '超过预算' : '';
     if (!why) return true;
-    (w.meta === true ? pending : retracted).push({ id: w.id, why });
+    // 2026-12-11 推翻旧结论：meta 不再豁免——所有话都可废止，元愿望同样没有证伪条件就撤回。
+    retracted.push({ id: w.id, why: (w.meta === true ? '[元] ' : '') + why });
     return false;
   });
   for (const w of eligible) {
@@ -79,7 +100,7 @@ export function commit(wishes, { budget = Infinity, at = null } = {}) {
     if (rivals.some((x) => (x.priority ?? 0) === (w.priority ?? 0))) {
       pending.push({ id: w.id, why: '同级冲突未裁决' });
     } else if (rivals.some((x) => (x.priority ?? 0) > (w.priority ?? 0))) {
-      (w.meta === true ? pending : retracted).push({ id: w.id, why: '有更高优先级的冲突路线' });
+      retracted.push({ id: w.id, why: (w.meta === true ? '[元] ' : '') + '有更高优先级的冲突路线' });
     } else if (committed.length) {
       pending.push({ id: w.id, why: '本次只执行一项；原要求仍保留' });
     } else {
@@ -87,7 +108,10 @@ export function commit(wishes, { budget = Infinity, at = null } = {}) {
     }
   }
   // 先记后改：被推翻的路线不丢，整条记进 deadLetter，带时刻，能审计它是被谁替代的。
-  const deadLetter = retracted.map((r) => ({ ...r, at, supersededBy: null }));
+  const deadLetter = retracted.map((r) => {
+    const winner = committed.find((c) => (c.conflicts ?? []).includes(r.id) || (r.id && (c.conflicts ?? []).includes(r.id))) || committed[0] || null;
+    return { ...r, at, supersededBy: winner ? winner.id : null };
+  });
   return { committed, retracted, pending, deadLetter };
 }
 
