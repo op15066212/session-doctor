@@ -337,7 +337,7 @@ const items = virtualizer.getVirtualItems().filter((vi) => vi.index >= 0 && vi.i
 									onChange=${(e) => onToggle(a, e.currentTarget.checked)} />
 								<span class=${"tag " + meta.tone} title=${a.kind}>${meta.label}</span>
 								<span class="bytes">${a.aggregate ? "×" + a.count : fmtBytes(a.bytes)}</span>
-								${wide ? html`<span class="file" title=${a.fileName}>${shortName(a.fileName, 18)}</span>` : null}
+								${wide ? html`<span class="file" title=${a.fileName || "全部会话"}>${a.fileName ? shortName(a.fileName, 18) : "全部会话"}</span>` : null}
 								<span class="why" title=${a.why || meta.why}>
 									${a.why || meta.why}
 									${a.preview ? html` <small>${a.preview}</small>` : null}

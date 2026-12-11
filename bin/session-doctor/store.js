@@ -191,13 +191,15 @@ export function totals(s = state) {
 /** 已勾选条目的统计。 */
 export function picked(s = state) {
 	let n = 0, bytes = 0;
-	s.files.forEach((f, fi) => {
-		for (const a of listOf(f)) {
-			if (!s.picks.has(pickKey(fi, a))) continue;
-			n += 1;
+	// 与界面同源（含跨档聚合行）：用 listOf 会漏掉第三页的全库四行，
+	// 于是「全选 4577/4577」而「已勾选 0」—— 2026-12-11 真实界面实测到。
+	const scope = visibleAnomalies(s);
+	for (const a of scope) {
+		if (s.picks.has(pickKey(a.fileIdx, a))) {
+			n += a.aggregate ? a.count : 1;
 			bytes += a.bytes || 0;
 		}
-	});
+	}
 	return { n, bytes };
 }
 
