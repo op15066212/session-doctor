@@ -14,8 +14,8 @@
 
 ## 三个自有项目的检查入口
 
-- `pi-escape-guard`：`npm run verify`，期望 rc=0（16 步，含 8 个 selftest）；另 `tsc --noEmit` rc=0。
-- `pi-think-sentry`：`npm run verify`，期望 rc=0（20 步，含 10 个 selftest）；另 `tsc --noEmit` rc=0。
+- `pi-escape-guard`：`npm run verify`，期望 rc=0（14 步，含 7 个 selftest）；另 `tsc --noEmit` rc=0。
+- `pi-think-sentry`：`npm run verify`，期望 rc=0（18 步，含 9 个 selftest）；另 `tsc --noEmit` rc=0。
 - `session-doctor`：`node gate.mjs`，期望 rc=0（22 条）。
 - 三处骨架是否一致：两个仓各有 `node scripts/check-three-layer.mjs`，期望 rc=0；`--selftest` 喂不存在的出处必须报红。
 
