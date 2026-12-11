@@ -292,6 +292,20 @@ export function blockSig(kind, b) {
 	return h.digest("hex").slice(0, 20);
 }
 
+/** 折叠产物里的标记文本。判据认它，而不只认 foldedFrom —— pi 重写会话会丢后者，
+ * 但内容里的标记还在。只认字段的话，每一轮都会把同一批重新报一遍（用户看到的「永远清不完」）。 */
+const FOLD_MARK = "…［已折叠";
+function isFoldedBlock(b) {
+	if (!b) return false;
+	if (b.foldedFrom !== undefined) return true;
+	if (typeof b.text === "string" && b.text.indexOf(FOLD_MARK) >= 0) return true;
+	if (typeof b.thinking === "string" && b.thinking.indexOf(FOLD_MARK) >= 0) return true;
+	if (b.arguments && typeof b.arguments === "object") {
+		for (const v of Object.values(b.arguments)) if (typeof v === "string" && v.indexOf(FOLD_MARK) >= 0) return true;
+	}
+	return false;
+}
+
 export function findAnomalies(entries, opts = {}) {
   const o = { ...DEFAULTS, ...opts };
   // 两段：算一次，然后只读判定。check-index-readonly.mjs 静态看着这条边界。
@@ -443,15 +457,15 @@ export function judgeEntries(entries, o, idx) {
         continue;
       }
       if (!inScope) continue;
-      if (b.type === "text" && typeof b.text === "string" && b.foldedFrom === undefined && bytesOf(b.text) > o.minBytes) {
+      if (b.type === "text" && typeof b.text === "string" && !isFoldedBlock(b) && bytesOf(b.text) > o.minBytes) {
         out.push({ entry: i, block: k, kind: KIND.BIG_TEXT, bytes: bytesOf(b.text) - bytesOf(b.text.slice(0, o.head) + b.text.slice(-o.tail)), why: "老轮次的长正文（最近 " + o.keepTurns + " 轮之外）", preview: clip(b.text) });
         continue;
       }
-      if (b.type === "thinking" && typeof b.thinking === "string" && b.foldedFrom === undefined && bytesOf(b.thinking) > o.minBytes) {
+      if (b.type === "thinking" && typeof b.thinking === "string" && !isFoldedBlock(b) && bytesOf(b.thinking) > o.minBytes) {
         out.push({ entry: i, block: k, kind: KIND.BIG_THINKING, bytes: bytesOf(b.thinking) - bytesOf(b.thinking.slice(0, o.headThink) + b.thinking.slice(-o.tailThink)), why: "老轮次的长思考", preview: clip(b.thinking) });
         continue;
       }
-      if (b.type === "toolCall" && b.arguments && typeof b.arguments === "object" && b.foldedFrom === undefined) {
+      if (b.type === "toolCall" && b.arguments && typeof b.arguments === "object" && !isFoldedBlock(b)) {
         const raw = JSON.stringify(b.arguments);
         if (bytesOf(raw) <= o.minBytes) continue;
         const big = Object.entries(b.arguments).filter(([, v]) => typeof v === "string" && bytesOf(v) > o.minBytes);
@@ -1290,14 +1304,21 @@ export function applyFold(lines, entries, chosen, opts = {}) {
   // 判定门槛是 minBytes（2048），而固定头尾 3000+800 让 2048~3800 字的块
   // 「被判为可折、却折不动」（slice 后没变短），于是显示执行成功、条目还在。
   // 现在：超过门槛的块一律折到原长的 1/3 + 1/8，折完必然远低于门槛。
+  // 2026-12-11 用户指出的矛盾：保护最近 3 轮，却把 3~30 轮的项也列出来、还能勾能执行，
+  // 执行又按 keepTurns:3 保护 → 折不动 → 回「无变化」→ 永远显示。
+  // 折叠产物必须**按字节**小于门槛，否则折完仍被判为可折，永远清不完。
+  // head/tail 现在是字节数：目标 = minBytes/4 与 minBytes/16，加标记后约为门槛的 1/3。
   const foldStr = (s, head, tail, label) => {
-    if (typeof s !== "string") return null;
-    const floor = Math.max(160, Math.floor(o.minBytes / 2));
-    if (s.length <= floor) return null;
-    const h = Math.min(head, Math.max(160, Math.floor(s.length / 3)));
-    const t = Math.min(tail, Math.max(60, Math.floor(s.length / 8)));
-    const next = s.slice(0, h) + "…［已折叠" + label + " " + (s.length - h - t) + " 字，原 " + s.length + " 字］…" + s.slice(-t);
-    bytes += bytesOf(s) - bytesOf(next);
+    if (typeof s !== 'string') return null;
+    const buf = Buffer.from(s, 'utf8');
+    const cap = Math.max(400, Math.floor(o.minBytes / 3));
+    if (buf.length <= cap) return null;
+    const hB = Math.min(head, Math.max(120, Math.floor(buf.length / 4)));
+    const tB = Math.min(tail, Math.max(80, Math.floor(buf.length / 16)));
+    const headTxt = buf.subarray(0, hB).toString('utf8').replace(/\uFFFD+$/, '');
+    const tailTxt = buf.subarray(buf.length - tB).toString('utf8').replace(/^\uFFFD+/, '');
+    const next = headTxt + '…［已折叠' + label + ' ' + (buf.length - hB - tB) + ' 字，原 ' + buf.length + ' 字］…' + tailTxt;
+    bytes += buf.length - Buffer.byteLength(next, 'utf8');
     return next;
   };
   for (let i = 0; i < entries.length; i += 1) {

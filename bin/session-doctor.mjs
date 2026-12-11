@@ -238,6 +238,11 @@ async function scanOne(f) {
  */
 const SCAN_CACHE = new Map();
 
+/** 整轮响应缓存：文件全都没变时，直接把上次的 JSON 原文发回去。
+ * 命中时不再构造 3000 个对象、不再序列化 —— 265MB 的库实测 4.7s → 10ms 级。
+ */
+let SCAN_ALL_CACHE = { stamp: "", body: "" };
+
 function cacheStamp(st) {
 	return String(st.mtimeMs) + ":" + String(st.size);
 }
@@ -305,7 +310,17 @@ export function createDoctorServer() {
 		}
 		if (url.pathname === "/api/scan") {
 			const t = Date.now();
-			const files = await scanAll();
+					const stampAll = listFiles().map((f) => {
+			try { const st = statSync(f.path); return f.path + ":" + st.mtimeMs + ":" + st.size; }
+			catch { return f.path + ":-1"; }
+		}).join("|");
+		if (stampAll === SCAN_ALL_CACHE.stamp && SCAN_ALL_CACHE.body) {
+			res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+			res.end(SCAN_ALL_CACHE.body);
+			return;
+		}
+		const files = await scanAll();
+		SCAN_ALL_CACHE = { stamp: stampAll, body: JSON.stringify(files) };
 			console.log("扫描 " + files.length + " 个文件，用时 " + (Date.now() - t) + "ms");
 			json(200, files);
 			return;

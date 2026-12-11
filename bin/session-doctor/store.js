@@ -128,9 +128,14 @@ export function listOf(f) {
 	// 2026-12-11 用户要求：三页合并成一页、一套逻辑。
 	// 合并口径：slim（宽，2048 字节、最近 3 轮）∪ anomalies（严，10240 字节、最近 30 轮），
 	// 按 kind+entry+block 去重。同一件事只出现一次，勾一次就够。
+	// 折叠类只从 slim 取（keepTurns:3 口径），不混 anomalies 的（keepTurns:30）。
+	// 2026-12-11 用户指出的矛盾：保护最近 3 轮，却把 3~30 轮之间的项也列出来、还能勾能执行，
+	// 执行时 applyFold 按 keepTurns:3 保护 → 折不动 → 回「无变化」→ 永远显示。两边必须同一口径。
+	// 删除/接链/清签名与轮次无关，照旧从 anomalies 取。
+	const FOLD_KINDS = new Set(["big-text", "big-thinking", "big-toolcall", "dup-image", "image-overflow"]);
 	const seen = new Set();
 	const out = [];
-	for (const a of [...(f.slim || []), ...(f.anomalies || [])]) {
+	for (const a of [...(f.slim || []), ...(f.anomalies || []).filter((x) => !FOLD_KINDS.has(x.kind))]) {
 		const k = a.kind + "|" + a.entry + "|" + a.block;
 		if (seen.has(k)) continue;
 		seen.add(k);
