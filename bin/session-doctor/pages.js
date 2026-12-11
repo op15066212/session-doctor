@@ -39,45 +39,7 @@ export function toggleMode(id) {
 	return picked;
 }
 
-export const SHAKE = {
-	id: "shake",
-	title: "整档瘦身",
-	sub: "工具·图·正文·思考",
-	kindsOf(modes) {
-		const out = [];
-		for (const m of MODES) if (modes.has(m.id)) out.push(...m.kinds);
-		return [...new Set(out)];
-	},
-	render({ state, busy, onShake }) {
-		const rows = [];
-		for (const f of state.files) for (const a of f.slim || []) rows.push(a);
-		const groups = MODES.map((m) => ({
-			...m,
-			count: rows.filter((r) => m.kinds.includes(r.kind)).length,
-			bytes: rows.filter((r) => m.kinds.includes(r.kind)).reduce((n, r) => n + r.bytes, 0),
-		}));
-		const total = groups.filter((g) => picked.has(g.id)).reduce((n, g) => n + g.bytes, 0);
-		// 与另外两页同一套骨架：上面一条工具条（左说明、右主按钮），下面是同规格的行。
-		return html`
-			<div class="toolbar">
-				<span class="selinfo">四类合计可省 <b>${fmtMB(total)}</b>　只折叠，不删会话，不动最近 3 轮</span>
-				<span class="grow"></span>
-				<button id="btnShake" class="btn primary" disabled=${busy || !picked.size} onClick=${() => onShake.run()}>
-					整档瘦身（${[...picked].length} 类）
-				</button>
-			</div>
-			<div class="shakerows">
-				${groups.map((g) => html`
-					<label class="row shake-row" key=${g.id} for=${"shake-" + g.id} style="cursor:pointer">
-						<input type="checkbox" id=${"shake-" + g.id} checked=${picked.has(g.id)} disabled=${busy}
-							onChange=${() => onShake.toggle(g.id)} />
-						<span class="kind">${g.label}</span>
-						<span class="bytes">${fmtMB(g.bytes)}</span>
-						<span class="why">${g.count} 项 · ${g.why}</span>
-					</label>`)}
-			</div>`; // eslint-disable-line
-	},
-}
+export const SHAKE = listPage("shake", "整档瘦身", "工具·图·正文·思考");
 
 export const PAGES = [REGULAR, SLIM, SHAKE];
 export const pageById = (id) => PAGES.find((p) => p.id === id) || REGULAR;

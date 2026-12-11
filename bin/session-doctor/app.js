@@ -83,7 +83,7 @@ function App({ state, ui }) {
 			<${Sidebar} state=${state} onSelect=${selectFile} />
 			<${Splitter} dir="v" />
 			<section class="panel">
-				${pid === "shake" ? body : html`<${Toolbar} state=${state} onToggleAll=${toggleAll} onToggleActions=${toggleActions}
+				${html`<${Toolbar} state=${state} onToggleAll=${toggleAll} onToggleActions=${toggleActions}
 					onToggleKind=${toggleKind} onApply=${askApply} />${body}`}
 			</section>
 		</main>

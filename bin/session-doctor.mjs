@@ -216,7 +216,7 @@ async function scanOne(f) {
 		slim: findAnomalies(scanScope, { minBytes: 2048, keepTurns: 3 })
 			.filter((a) => FOLDABLE.includes(a.kind))
 			.sort((x, y) => y.bytes - x.bytes)
-			.slice(0, 60)
+			.slice(0, 500)
 			.map((a) => ({ ...withCandidateId(a, entries), group: groupOf(a.kind) })),
 			saveBytes: anomalies.reduce((n, a) => n + a.bytes, 0),
 		};

@@ -84,7 +84,11 @@ export function setPage(p) {
 /** 当前页的列表。slim 缺字段时退回 anomalies：老服务端没有 slim，界面不该空白。 */
 export function listOf(f) {
 	if (!f) return [];
-	return page === PAGE.SLIM && f.slim ? f.slim : (f.anomalies || []);
+	// 第三页与第二页同一套逻辑（列表 + 勾选 + 执行），只是口径按四类全给。
+// 2026-12-11 用户要求：三个页面必须是同一个交互，不要「两个是列表、第三个是开关」。
+if ((page === PAGE.SLIM || page === PAGE.SHAKE) && f.slim && f.slim.length) return f.slim;
+if (page === PAGE.SHAKE) return [];
+return f.anomalies || [];
 }
 
 function scopeOf(s = state) {

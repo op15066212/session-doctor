@@ -443,15 +443,15 @@ export function judgeEntries(entries, o, idx) {
         continue;
       }
       if (!inScope) continue;
-      if (b.type === "text" && typeof b.text === "string" && bytesOf(b.text) > o.minBytes) {
+      if (b.type === "text" && typeof b.text === "string" && b.foldedFrom === undefined && bytesOf(b.text) > o.minBytes) {
         out.push({ entry: i, block: k, kind: KIND.BIG_TEXT, bytes: bytesOf(b.text) - bytesOf(b.text.slice(0, o.head) + b.text.slice(-o.tail)), why: "老轮次的长正文（最近 " + o.keepTurns + " 轮之外）", preview: clip(b.text) });
         continue;
       }
-      if (b.type === "thinking" && typeof b.thinking === "string" && bytesOf(b.thinking) > o.minBytes) {
+      if (b.type === "thinking" && typeof b.thinking === "string" && b.foldedFrom === undefined && bytesOf(b.thinking) > o.minBytes) {
         out.push({ entry: i, block: k, kind: KIND.BIG_THINKING, bytes: bytesOf(b.thinking) - bytesOf(b.thinking.slice(0, o.headThink) + b.thinking.slice(-o.tailThink)), why: "老轮次的长思考", preview: clip(b.thinking) });
         continue;
       }
-      if (b.type === "toolCall" && b.arguments && typeof b.arguments === "object") {
+      if (b.type === "toolCall" && b.arguments && typeof b.arguments === "object" && b.foldedFrom === undefined) {
         const raw = JSON.stringify(b.arguments);
         if (bytesOf(raw) <= o.minBytes) continue;
         const big = Object.entries(b.arguments).filter(([, v]) => typeof v === "string" && bytesOf(v) > o.minBytes);
@@ -1310,12 +1310,12 @@ export function applyFold(lines, entries, chosen, opts = {}) {
       }
       if (a.kind === KIND.BIG_TEXT) {
         const next = foldStr(b.text, o.head, o.tail, "正文");
-        if (next) { content[k] = { ...b, text: next }; changed = true; folded += 1; }
+        if (next) { content[k] = { ...b, text: next, foldedFrom: String(b.text).length }; changed = true; folded += 1; }
         continue;
       }
       if (a.kind === KIND.BIG_THINKING) {
         const next = foldStr(b.thinking, o.headThink, o.tailThink, "思考");
-        if (next) { content[k] = { ...b, thinking: next }; changed = true; folded += 1; }
+        if (next) { content[k] = { ...b, thinking: next, foldedFrom: String(b.thinking).length }; changed = true; folded += 1; }
         continue;
       }
       if (a.kind === KIND.BIG_TOOLCALL) {
