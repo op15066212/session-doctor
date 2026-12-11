@@ -157,7 +157,9 @@ function makeFixture() {
 	// 上面那 250 条改写账本必须落在保护区之外 —— 否则整批被挡掉，聚合那条判据永远拿不到样本。
 	for (let i = 0; i < 3; i += 1) {
 		push("user", [{ type: "text", text: "最新第 " + (i + 1) + " 轮" }]);
-		push("assistant", [{ type: "text", text: "收到。" }], { input: 5, output: 2, totalTokens: 7 });
+		// 每一轮都放一条超长正文：它在旧行为下会被判成 big-text 出现在界面上，
+		// 新行为下「落在最近 3 个大轮内的从一开始就不进候选」—— 界面上必须一个都找不到。
+		push("assistant", [{ type: "text", text: "最近轮正文标记" + i + " " + "近".repeat(12000) }], { input: 5, output: 2, totalTokens: 7 });
 	}
 	return lines.join("\n") + "\n";
 }
@@ -222,6 +224,8 @@ t("扫描完成显示时间戳与耗时", /\d\d:\d\d:\d\d · \d+\.\ds/.test(res.
 	const kinds = res.afterScan.rowKinds || [];
 	const dupRows = kinds.filter((k) => k === "改写账本").length;
 	t("同类超 200 条聚合成一行", dupRows === 1, "改写账本行数 " + dupRows + "（应为 1）· 视口内种类=" + (res.afterScan.rowKinds || []).join(" | ").slice(0, 200));
+	t("落在最近 3 个大轮内的项：界面上一处都没有", res.afterScan.recentMarkerHits === 0,
+		"命中 " + res.afterScan.recentMarkerHits + " 处（应为 0）");
 	t("聚合行显示真实条数", /×\d+/.test(String(res.afterScan.log || "")) || res.afterScan.rowCount > 0,
 		"视口 " + res.afterScan.rowCount);
 }

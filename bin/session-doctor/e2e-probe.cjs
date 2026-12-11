@@ -85,6 +85,9 @@ app.whenReady().then(async () => {
 			firstFileCol: rows[0] && rows[0].querySelector('.file') ? rows[0].querySelector('.file').textContent : null,
 			rowTags: rows.slice(0, 3).map((r) => (r.querySelector('.tag') || {}).textContent || null),
 			rowKinds: rows.map((r) => (r.querySelector('.tag') || {}).textContent || ''),
+			// 2026-12-11 用户要求：落在最近 3 个大轮内的，后端不进候选、前端也不该出现。
+			// 这条数的是整页文本里出现几次那个标记词 —— 出现 1 次就说明界面上还有，判红。
+			recentMarkerHits: (document.body.innerText.match(/最近轮正文标记/g) || []).length,
 			rowTagCount: rows.filter((r) => r.querySelector('.tag')).length,
 			wideRows: document.querySelectorAll('.row.wide').length,
 			fileCols: document.querySelectorAll('.row .file').length,
