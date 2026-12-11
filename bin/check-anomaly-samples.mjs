@@ -442,7 +442,35 @@ const CASES = [
       user("u3", "a2", "继续")
     ],
     opts: OLD,
-    exactly: [KIND.BIG_TEXT, KIND.DUP_IMAGE]
+    exactly: [KIND.BIG_TEXT, KIND.STALE_IMAGE]
+  },
+  {
+    // 2026-12-11 新增的两类长期没有样本，覆盖判据一直红（stale-image / stale-custom）。
+    // 状态型 custom 是「当前状态的重复快照」，恢复时只看最新的 —— 留最后 3 条，其余纯累积。
+    name: "stale-custom：同一 customType 累积 6 条，只保留最后 3 条",
+    entries: [0, 1, 2, 3, 4, 5].map((n) => ({ type: "custom", id: "c" + n, parentId: null, customType: "goal-state", data: { n } })),
+    opts: {},
+    expect: KIND.STALE_CUSTOM,
+    count: 3
+  },
+  {
+    name: "stale-custom 反例：只有 3 条 → 不许报",
+    entries: [0, 1, 2].map((n) => ({ type: "custom", id: "c" + n, parentId: null, customType: "goal-state", data: { n } })),
+    opts: {},
+    forbid: KIND.STALE_CUSTOM
+  },
+  {
+    // 上游按张数限流（超过 20 张就省略历史图），折成占位不减少张数 —— 所以老图要摘掉。
+    name: "stale-image：老轮次之外的图片 → 摘掉才腾得出上游的图片张数配额",
+    entries: [user("u1", null, "看图"), asst("a1", "u1", [{ type: "image", data: DOT_PNG, mimeType: "image/png" }]), user("u2", "a1", "继续")],
+    opts: OLD,
+    expect: KIND.STALE_IMAGE
+  },
+  {
+    name: "stale-image 反例：已折叠过的占位图（带 foldedFrom）→ 不许再报",
+    entries: [user("u1", null, "看图"), asst("a1", "u1", [{ type: "image", data: DOT_PNG, mimeType: "image/png", foldedFrom: "x" }]), user("u2", "a1", "继续")],
+    opts: OLD,
+    forbid: KIND.STALE_IMAGE
   }
 ];
 
@@ -454,7 +482,7 @@ const CASES = [
 //
 // 它先拦住的不是故意删除，是我自己的手滑：加块级样本时我插错位置、
 // 多一个收尾大括号、漏一个 name，三次都是这条断言或语法检查先报出来的。
-const EXPECTED = 43;
+const EXPECTED = 47;
 let bad = 0;
 if (CASES.length !== EXPECTED) {
   console.log("FAIL  样本条数 " + CASES.length + "，期望 " + EXPECTED + "（有人删、合并或插错了样本）");
