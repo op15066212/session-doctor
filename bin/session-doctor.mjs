@@ -35,7 +35,7 @@ import { exec, spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
 import { answerSet } from './lib/three-layer.mjs';
-import { readSession, findAnomalies, blockSig, KIND as KINDS, applyChosen, applyFold, FOLDABLE, measure, verify, writeWithBackup, CLEANABLE, DEFAULTS, applyRelink, applyClean, pruneBackups, sessionFileRevision, assertSessionRevision } from "./lib/session-fix.mjs";
+import { readSession, findAnomalies, blockSig, KIND as KINDS, applyChosen, applyFold, FOLDABLE, STRIPPABLE, measure, verify, writeWithBackup, CLEANABLE, DEFAULTS, applyRelink, applyClean, pruneBackups, sessionFileRevision, assertSessionRevision } from "./lib/session-fix.mjs";
 
 const args = process.argv.slice(2);
 const pickArg = (name, dflt) => {
@@ -220,7 +220,8 @@ async function scanOne(f) {
 		// 大体积口径照 pi-context-shake 的公开阈值（工具结果/文本 > 2048 字节，最近轮次也算）。
 		// 复用同一个 findAnomalies，只换 opts —— 不另写一套判定。
 		slim: findAnomalies(scanScope, { minBytes: 2048, keepTurns: 3 })
-			.filter((a) => FOLDABLE.includes(a.kind))
+			// 老轮次图片走「摘块」（STRIPPABLE），所以两者都要收，否则它根本到不了界面。
+		.filter((a) => FOLDABLE.includes(a.kind) || STRIPPABLE.includes(a.kind))
 			.sort((x, y) => y.bytes - x.bytes)
 			
 			.map((a) => ({ ...withCandidateId(a, entries), group: groupOf(a.kind) })),

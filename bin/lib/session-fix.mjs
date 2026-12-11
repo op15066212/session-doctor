@@ -51,6 +51,9 @@ export const KIND = {
   // 每一轮都 400，连「删掉最后一条图」都发不出去（请求先失败，模型根本没有机会回话）。
   // 判定口径：只数**当前链**（leaf 往 root 走的那条），因为请求只发链上的内容。
   IMAGE_OVERFLOW: "image-overflow",
+  // 老轮次的图片：上游按「张数」限流（超过 20 张就省略历史图，magpie-image-cap 那条提示），
+  // 折成占位不减少张数，只有真的把块摘掉才能腾出配额。
+  STALE_IMAGE: "stale-image",
   THINKING_SIGNATURE: "thinking-signature",
   // 上下文改写账本（2026-11-26 用户实测：一个插件给**每条** assistant 追加一条
   // 「去掉 thinking 的整条 content 复制」，14.9 万条、305MB，占该文件 87%）。
@@ -66,7 +69,7 @@ export const KIND = {
 /** 删除类：整条 entry 从文件里去掉。 */
 export const REMOVABLE = [KIND.ZERO_TOKEN, KIND.DUP_SYSTEM, KIND.DANGLING_EDIT, KIND.THINKING_ONLY, KIND.WS_ONLY, KIND.CONTEXT_EDIT, KIND.CONTEXT_EDIT_STALE];
 /** 摘块类：只去掉命中的块，条目本身留下（pi 的 assistant 一条里同时有 thinking/text/toolCall）。 */
-export const STRIPPABLE = [KIND.UNRESOLVED_TOOLCALL];
+export const STRIPPABLE = [KIND.UNRESOLVED_TOOLCALL, KIND.STALE_IMAGE];
 /** 折叠类：块内内容缩成「头 + 尾 + 标记」，块本身保留（结构不变）。 */
 export const FOLDABLE = [KIND.DUP_IMAGE, KIND.IMAGE_OVERFLOW, KIND.BIG_TEXT, KIND.BIG_THINKING, KIND.BIG_TOOLCALL];
 /** 接链类：不删字节，只改 parentId，把悬空的条目接回它在时间上的前一条。 */
@@ -474,13 +477,17 @@ export function judgeEntries(entries, o, idx) {
       if (b.type === "image" && typeof b.data === "string" && o.foldImages !== "none" && b.foldedFrom === undefined) {
         // 只读：查预先算好的表，不对图片内容重复求哈希（大图会话里这一句是热点）。
         const isDup = imageFirstAt.get(i + ":" + k) !== i + ":" + k;
-        // 2026-12-11 用户要求：老轮次的大图要能清（模型早已看过）。
-		// 原来只折「重复图」，于是 94MB 那个会话的 15 张大图（5.5MB）一张都不折。
-		// inScope = 最近 keepTurns 轮之外，与正文/思考同一口径。
-		if (o.foldImages === "all" || isDup || inScope) {
+        // 2026-12-11 用户要求：老轮次的图要能真正腾出配额。
+        // 上游按「张数」限流（超过 20 张就省略历史图，即 magpie-image-cap 那条提示），
+        // 折成占位不减少张数 —— 所以老轮次优先「摘掉」，只有不重复的最近图才折成占位。
+        if (inScope) {
+          out.push({ entry: i, block: k, kind: KIND.STALE_IMAGE, bytes: b.data.length, why: "老轮次的图片（最近 " + o.keepTurns + " 轮之外）：摘掉它才腾得出上游的图片张数配额", preview: b.mimeType + " " + Math.round(b.data.length / 1024) + "KB" });
+          continue;
+        }
+        if (o.foldImages === "all" || isDup) {
           out.push({
             entry: i, block: k, kind: KIND.DUP_IMAGE, bytes: b.data.length,
-            why: isDup ? "同一张图在这一会话里出现过（第 2 份起无新信息）" : "老轮次的图片（最近 3 轮之外，模型早已看过）",
+            why: isDup ? "同一张图在这一会话里出现过（第 2 份起无新信息）" : "老轮次的图片（模型早已看过）",
             preview: b.mimeType + " " + Math.round(b.data.length / 1024) + "KB",
           });
         }

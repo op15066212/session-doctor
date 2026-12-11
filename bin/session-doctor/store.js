@@ -132,7 +132,7 @@ export function listOf(f) {
 	// 2026-12-11 用户指出的矛盾：保护最近 3 轮，却把 3~30 轮之间的项也列出来、还能勾能执行，
 	// 执行时 applyFold 按 keepTurns:3 保护 → 折不动 → 回「无变化」→ 永远显示。两边必须同一口径。
 	// 删除/接链/清签名与轮次无关，照旧从 anomalies 取。
-	const FOLD_KINDS = new Set(["big-text", "big-thinking", "big-toolcall", "dup-image", "image-overflow"]);
+	const FOLD_KINDS = new Set(["big-text", "big-thinking", "big-toolcall", "dup-image", "image-overflow", "stale-image"]);
 	const seen = new Set();
 	const out = [];
 	for (const a of [...(f.slim || []), ...(f.anomalies || []).filter((x) => !FOLD_KINDS.has(x.kind))]) {

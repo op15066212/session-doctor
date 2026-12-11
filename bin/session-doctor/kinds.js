@@ -24,6 +24,7 @@ export const KINDS = {
 	// 会话本身看起来一切正常，只是再也发不出话 —— 所以它必须单独一类、单独可见。
 	"image-overflow":      { label: "图片超限", action: "fold",   tone: "fold", why: "链上图片超过单次请求上限：每轮请求都会 400，折成占位才发得出去" },
 	"dup-image":           { label: "重复图",   action: "fold",   tone: "fold", why: "同一张图在这一会话里重复出现" },
+"stale-image":        { label: "老图",     action: "strip",  tone: "fold", why: "老轮次的图片：摘掉它才腾得出上游的图片张数配额（上限 20 张）" },
 	"big-text":            { label: "长正文",   action: "fold",   tone: "fold", why: "老轮次的长正文" },
 	"big-thinking":        { label: "长思考",   action: "fold",   tone: "fold", why: "老轮次的长思考" },
 	"big-toolcall":        { label: "长参数",   action: "fold",   tone: "fold", why: "老轮次的超长工具参数" },
