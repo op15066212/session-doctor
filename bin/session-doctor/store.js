@@ -81,13 +81,36 @@ export function setPage(p) {
 	setState({ picks: new Set(), cur: ALL });
 }
 
+/** 整档瘦身的四类。第三页一行一类：勾上就是「这一类全部折掉」。 */
+export const SHAKE_MODES = [
+	{ id: "tools", kind: "big-toolcall", label: "工具结果", why: "大工具的入参与输出折成头尾" },
+	{ id: "images", kind: "dup-image", label: "图片", why: "重复或超限的图换成一行占位" },
+	{ id: "text", kind: "big-text", label: "长正文", why: "老轮次的长文本折成头尾（全库最大头）" },
+	{ id: "thinking", kind: "big-thinking", label: "思考", why: "长思考折成头尾，正文结构不动" },
+];
+
+/** 把当前文件的 slim 按四类汇总成四行。没有实例的类照样出现（0 项），让人一眼看到比例。 */
+export function aggregateRows(f) {
+	if (!f) return [];
+	const rows = f.slim || [];
+	return SHAKE_MODES.map((m) => {
+		const hit = rows.filter((a) => a.kind === m.kind || (m.id === "images" && a.kind === "image-overflow"));
+		return {
+			kind: m.kind, entry: -1, block: null, aggregate: true, count: hit.length,
+			bytes: hit.reduce((n, a) => n + (a.bytes || 0), 0),
+			why: m.label + "：" + hit.length + " 项 · " + m.why,
+		};
+	});
+}
+
 /** 当前页的列表。slim 缺字段时退回 anomalies：老服务端没有 slim，界面不该空白。 */
 export function listOf(f) {
 	if (!f) return [];
-	// 第三页与第二页同一套逻辑（列表 + 勾选 + 执行），只是口径按四类全给。
-// 2026-12-11 用户要求：三个页面必须是同一个交互，不要「两个是列表、第三个是开关」。
-if ((page === PAGE.SLIM || page === PAGE.SHAKE) && f.slim && f.slim.length) return f.slim;
-if (page === PAGE.SHAKE) return [];
+	// 三页同一个交互（toolbar + 行 + 勾选 + 执行），但内容不重复：
+//   regular = 异常项；slim = 逐条候选；shake = 按类聚合（一行一类，勾上=整类全折）。
+// 2026-12-11 用户指出「第二页和第三页一模一样」—— 那是把 shake 直接返回 slim 的后果。
+if (page === PAGE.SHAKE) return aggregateRows(f);
+if (page === PAGE.SLIM && f.slim && f.slim.length) return f.slim;
 return f.anomalies || [];
 }
 

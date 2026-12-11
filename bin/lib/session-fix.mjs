@@ -1286,9 +1286,17 @@ export function applyFold(lines, entries, chosen, opts = {}) {
   const out = [];
   let folded = 0;
   let bytes = 0;
+  // 头尾长度要按实际长度自适应（2026-12-11 真实环境实测）：
+  // 判定门槛是 minBytes（2048），而固定头尾 3000+800 让 2048~3800 字的块
+  // 「被判为可折、却折不动」（slice 后没变短），于是显示执行成功、条目还在。
+  // 现在：超过门槛的块一律折到原长的 1/3 + 1/8，折完必然远低于门槛。
   const foldStr = (s, head, tail, label) => {
-    if (typeof s !== "string" || s.length <= head + tail) return null;
-    const next = s.slice(0, head) + "…［已折叠" + label + " " + (s.length - head - tail) + " 字，原 " + s.length + " 字］…" + s.slice(-tail);
+    if (typeof s !== "string") return null;
+    const floor = Math.max(160, Math.floor(o.minBytes / 2));
+    if (s.length <= floor) return null;
+    const h = Math.min(head, Math.max(160, Math.floor(s.length / 3)));
+    const t = Math.min(tail, Math.max(60, Math.floor(s.length / 8)));
+    const next = s.slice(0, h) + "…［已折叠" + label + " " + (s.length - h - t) + " 字，原 " + s.length + " 字］…" + s.slice(-t);
     bytes += bytesOf(s) - bytesOf(next);
     return next;
   };
@@ -1327,7 +1335,7 @@ export function applyFold(lines, entries, chosen, opts = {}) {
             if (next) { args[key] = next; touched = true; } else args[key] = value;
           } else args[key] = value;
         }
-        if (touched) { content[k] = { ...b, arguments: args }; changed = true; folded += 1; }
+        if (touched) { content[k] = { ...b, arguments: args, foldedFrom: 1 }; changed = true; folded += 1; }
       }
     }
     out.push(changed ? JSON.stringify(e) : lines[i]);

@@ -39,7 +39,21 @@ export function toggleMode(id) {
 	return picked;
 }
 
-export const SHAKE = listPage("shake", "整档瘦身", "工具·图·正文·思考");
+/**
+ * 第三页：一行一类（工具结果 / 图片 / 长正文 / 思考）。
+ * 交互与另两页完全一样（同一条 toolbar、同一种行、右上执行），
+ * 但内容不是「逐条候选」——那是第二页的事。勾上就是「这一类全部折掉」。
+ */
+export const SHAKE = {
+	id: "shake",
+	title: "整档瘦身",
+	sub: "按类一次折完",
+	render({ state, togglePick }) {
+		return html`<${RowList} key=${state.cur + ":shake"} state=${state} onToggle=${togglePick} />`;
+	},
+};
+
+
 
 export const PAGES = [REGULAR, SLIM, SHAKE];
 export const pageById = (id) => PAGES.find((p) => p.id === id) || REGULAR;
