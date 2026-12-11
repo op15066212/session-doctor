@@ -1043,7 +1043,11 @@ export function applyRemoval(lines, entries, chosen) {
       }
     }
   }
-  const drop = new Set(chosen.filter((a) => a.block === null && REMOVABLE.includes(a.kind) && !protectedIds.has(entries[a.entry]?.id)).map((a) => a.entry));
+  // 状态快照（stale-custom）不受链保护：它不是内容，删了接链即可；
+  // 受保护的是 compaction 的 firstKeptEntryId 链 —— 那是恢复上下文用的。
+  // 2026-12-11 实测：不绕过时 goal-state 26627 条只删得动 3 条（其余都在链上被保护）。
+  const protectedOf = (a) => (a.kind === KIND.STALE_CUSTOM ? false : protectedIds.has(entries[a.entry]?.id));
+  const drop = new Set(chosen.filter((a) => a.block === null && REMOVABLE.includes(a.kind) && !protectedOf(a)).map((a) => a.entry));
   // 被删条目里「parentId 本来就指向不存在的 id」的条数。
   //
   // 为什么要有（2026-11-27 实测到的真缺陷）：verify 的「悬空减少量 == 接链数」
