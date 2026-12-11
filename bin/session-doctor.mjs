@@ -169,7 +169,13 @@ function groupOf(kind) {
 async function scanOne(f) {
 		let data;
 		let revision;
+		let stamp = "";
 		try {
+			// 缓存命中就不读文件（毫秒级）：文件没变，结论不会变。
+			const st = statSync(f.path);
+			stamp = cacheStamp(st);
+			const hit = SCAN_CACHE.get(f.path);
+			if (hit && hit.stamp === stamp) return hit.result;
 			revision = sessionFileRevision(f.path);
 			data = await readSession(f.path);
 			assertSessionRevision(f.path, revision);
@@ -205,7 +211,7 @@ async function scanOne(f) {
 				anomalyId: candidateId({ entry: -1, block: null, kind }, entries),
 			});
 		}
-		return {
+		const result = {
 			snapshot,
 			path: f.path, name: f.name, project: f.project,
 			sizeMB: +(f.size / 1048576).toFixed(1),
@@ -220,6 +226,20 @@ async function scanOne(f) {
 			.map((a) => ({ ...withCandidateId(a, entries), group: groupOf(a.kind) })),
 			saveBytes: anomalies.reduce((n, a) => n + a.bytes, 0),
 		};
+		SCAN_CACHE.set(f.path, { stamp, result });
+		return result;
+}
+
+/** 扫描缓存：文件没变就不重算。
+ *
+ * 2026-12-11 用户要求：扫描要快到没有感觉。真实库 15 个文件约 900 MB，
+ * 全量解析 30 秒以上；mtime+size 没变就没有重算的理由 —— stat 是微秒级，
+ * 命中时整轮扫描是毫秒级。pi 追加一个字节就会让这一项失效。
+ */
+const SCAN_CACHE = new Map();
+
+function cacheStamp(st) {
+	return String(st.mtimeMs) + ":" + String(st.size);
 }
 
 async function scanAll() {
@@ -389,7 +409,7 @@ export function createDoctorServer() {
 			}
 			if (!resolved.some((a) => !a.aggregate)) {
 				// 这一类已经干净了：不是失败，是没事可做。空手回去比报错更符合「点了就该有结果」。
-json(200, { ok: true, folded: 0, removed: 0, partial: false, note: "这一类已经清理干净，本次没有可处理的内容", sizeMB: Math.round(lines.join("\n").length / 104857.6) / 10 });
+json(200, { ok: true, folded: 0, removed: 0, partial: false, note: "这一类已经清理干净，本次没有可处理的内容", sizeMB: Math.round(statSync(target).size / 104857.6) / 10 });
 				return;
 			}
 			const chosen = [...expanded, ...resolved.filter((a) => !a.aggregate)]
@@ -435,7 +455,7 @@ json(200, { ok: true, folded: 0, removed: 0, partial: false, note: "这一类已
 			if (writeVerdict.verdict === "blocked") {
 				// 2026-12-10：这不再是「失败」。人点了执行，结果就是「这一类没有可做的事」——
 				// 那不是错误，是没有工作。写盘没发生，所以不备份、不改文件，如实说明就够了。
-				json(200, { ok: true, folded: 0, removed: 0, partial: false, note: writeVerdict.why, relinkSkipped: rl.skipped, relinkSkipReasons: rl.skipReasons, backup: null, sizeMB: Math.round(lines.join(String.fromCharCode(10)).length / 104857.6) / 10 });
+				json(200, { ok: true, folded: 0, removed: 0, partial: false, note: writeVerdict.why, relinkSkipped: rl.skipped, relinkSkipReasons: rl.skipReasons, backup: null, sizeMB: Math.round(statSync(target).size / 104857.6) / 10 });
 				return;
 			}
 			const stamp = new Date().toISOString().replace(/[:.]/g, "-");

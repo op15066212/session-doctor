@@ -19,18 +19,18 @@ const listPage = (id, title, sub) => ({
 	},
 });
 
-export const REGULAR = listPage("regular", "常规清理", "异常项");
-export const SLIM = listPage("slim", "大体积清理", "按体积折");
-
-/** 整档瘦身的三种模式：与 pi-context-shake 的 tools / images / thinking 对齐。 */
+/** 2026-12-11 用户要求：三页合并成一页、一套逻辑。
+ * 页面本身只剩「会话列表 + 一张清单」；异常与瘦身候选在 store 里合并去重，
+ * 界面上不再分「常规清理 / 大体积清理 / 整档瘦身」三种口径。
+ */
+/** 折叠四类（保留给 doShake 的兼容出口；界面上已不分页，四类都并在同一张清单里）。 */
 const MODES = [
-	{ id: "tools", label: "工具结果", kinds: ["big-toolcall"], why: "大工具的入参与输出折成头尾" },
-	{ id: "images", label: "图片", kinds: ["dup-image", "image-overflow"], why: "重复或超限的图换成一行占位" },
-	{ id: "text", label: "长正文", kinds: ["big-text"], why: "老轮次的长文本折成头尾（全库最大头）" },
-	{ id: "thinking", label: "思考", kinds: ["big-thinking"], why: "长思考折成头尾，正文结构不动" },
+	{ id: "tools", label: "工具结果", kinds: ["big-toolcall"] },
+	{ id: "images", label: "图片", kinds: ["dup-image", "image-overflow"] },
+	{ id: "text", label: "长正文", kinds: ["big-text"] },
+	{ id: "thinking", label: "思考", kinds: ["big-thinking"] },
 ];
 
-/** 单例状态：三个开关。切页不重置 —— 人勾了再切回来，勾选还在。 */
 let picked = new Set(["tools", "images", "thinking", "text"]);
 export function modeState() { return picked; }
 export function toggleMode(id) {
@@ -39,21 +39,11 @@ export function toggleMode(id) {
 	return picked;
 }
 
-/**
- * 第三页：一行一类（工具结果 / 图片 / 长正文 / 思考）。
- * 交互与另两页完全一样（同一条 toolbar、同一种行、右上执行），
- * 但内容不是「逐条候选」——那是第二页的事。勾上就是「这一类全部折掉」。
- */
-export const SHAKE = {
-	id: "shake",
-	title: "整档瘦身",
-	sub: "按类一次折完",
-	render({ state, togglePick }) {
-		return html`<${RowList} key=${state.cur + ":shake"} state=${state} onToggle=${togglePick} />`;
-	},
-};
+export const ONE = listPage("all", "会话清理", "异常 + 瘦身");
 
+export const REGULAR = ONE;
+export const SLIM = ONE;
+export const SHAKE = { ...ONE, kindsOf: (modes) => { const out = []; for (const m of MODES) if (modes.has(m.id)) out.push(...m.kinds); return [...new Set(out)]; } };
 
-
-export const PAGES = [REGULAR, SLIM, SHAKE];
-export const pageById = (id) => PAGES.find((p) => p.id === id) || REGULAR;
+export const PAGES = [ONE];
+export const pageById = () => ONE;

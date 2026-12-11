@@ -125,12 +125,18 @@ export function aggregateRows(f) {
 /** 当前页的列表。slim 缺字段时退回 anomalies：老服务端没有 slim，界面不该空白。 */
 export function listOf(f) {
 	if (!f) return [];
-	// 三页同一个交互（toolbar + 行 + 勾选 + 执行），但内容不重复：
-//   regular = 异常项；slim = 逐条候选；shake = 按类聚合（一行一类，勾上=整类全折）。
-// 2026-12-11 用户指出「第二页和第三页一模一样」—— 那是把 shake 直接返回 slim 的后果。
-if (page === PAGE.SHAKE) return aggregateRows(f);
-if (page === PAGE.SLIM && f.slim && f.slim.length) return f.slim;
-return f.anomalies || [];
+	// 2026-12-11 用户要求：三页合并成一页、一套逻辑。
+	// 合并口径：slim（宽，2048 字节、最近 3 轮）∪ anomalies（严，10240 字节、最近 30 轮），
+	// 按 kind+entry+block 去重。同一件事只出现一次，勾一次就够。
+	const seen = new Set();
+	const out = [];
+	for (const a of [...(f.slim || []), ...(f.anomalies || [])]) {
+		const k = a.kind + "|" + a.entry + "|" + a.block;
+		if (seen.has(k)) continue;
+		seen.add(k);
+		out.push(a);
+	}
+	return out;
 }
 
 function scopeOf(s = state) {
@@ -144,7 +150,6 @@ export function visibleAnomalies(s = state) {
 	if (s.cur === ALL) {
 		// 第三页在「全部会话」下只给四行（全库按类合并）。
 		// 2026-12-11 用户实测：每档 4 行 × 15 档 = 60 行，既重复又难读，还与「大体积清理」重叠。
-		if (page === PAGE.SHAKE) return aggregateAll(s.files);
 		const out = [];
 		s.files.forEach((f, fi) => {
 			for (const a of listOf(f)) out.push({ ...a, fileIdx: fi, fileName: f.name });
