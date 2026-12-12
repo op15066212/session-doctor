@@ -50,12 +50,12 @@ async function request(path, init) {
 export const api = {
 	ping: () => request("/api/ping"),
 
-	scan: () => request("/api/scan"),
+	scan: (keepTurns = 3) => request("/api/scan?keepTurns=" + encodeURIComponent(keepTurns)),
 
 	/** entries: [{ entry, entry 内块下标, kind }]；只传用户勾的那几条。 */
-	apply: (path, snapshot, entries) => request("/api/apply", {
+	apply: (path, snapshot, entries, keepTurns = 3) => request("/api/apply", {
 		method: "POST",
 		headers: { "content-type": "application/json" },
-		body: JSON.stringify({ path, snapshot, entries }),
+		body: JSON.stringify({ path, snapshot, entries, keepTurns }),
 	}),
 };

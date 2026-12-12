@@ -17,6 +17,8 @@ import { TopBar, ErrorBar, WarnBar, StatusBar, Sidebar, Toolbar, RowList, LogPan
 // 重启后主面板只剩几十像素，三个页签的列表全看不见——用户以为是页面坏了。
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 try {
+	const savedTurns = Number(localStorage.getItem("sd.keepTurns") ?? 3);
+	if (Number.isSafeInteger(savedTurns) && savedTurns >= 0 && savedTurns <= 1000) setState({ keepTurns: savedTurns });
 	const vw = window.innerWidth || 1200;
 	const vh = window.innerHeight || 800;
 	const w = Number(localStorage.getItem("sd.sideW"));
@@ -75,7 +77,7 @@ function App({ state, ui }) {
 		onShake: { toggle: (id) => { toggleMode(id); setState({}); }, run: () => doShake(modeState()) },
 	});
 	return html`
-		<${TopBar} state=${state} onScan=${scan} page=${pid} onSetPage=${setPage} pages=${PAGES} />
+		<${TopBar} state=${state} onScan=${scan} onKeepTurns=${changeKeepTurns} page=${pid} onSetPage=${setPage} pages=${PAGES} />
 		<${ErrorBar} state=${state} onRetry=${scan} />
 		<${WarnBar} state=${state} />
 		<${StatusBar} state=${state} onOpenSlim=${() => setPage(PAGE.SLIM)} />
@@ -101,6 +103,13 @@ function App({ state, ui }) {
 
 /* ── 动作 ─────────────────────────────────────── */
 
+async function changeKeepTurns(event) {
+	const value = event.currentTarget.valueAsNumber;
+	if (!Number.isSafeInteger(value) || value < 0 || value > 1000) { event.currentTarget.value = String(getState().keepTurns); return; }
+	try { localStorage.setItem("sd.keepTurns", String(value)); } catch {}
+	setState({ keepTurns: value, picks: new Set(), files: [] });
+	await scan();
+}
 function selectFile(i) {
 	setState({ cur: i });
 }
@@ -143,7 +152,7 @@ async function runScan(opts = {}) {	scanning = true;
 	if (!opts.append) pushLog(["—— 扫描开始 " + fmtClock() + " ——"]);
 
 	try {
-		const res = await api.scan();
+		const res = await api.scan(getState().keepTurns);
 		// 序号变了 = 已经有更新的一次扫描在跑，这份结果作废。
 		// 不回写是唯一能让「谁的结果算数」有答案的办法：按到达顺序写，就是让慢的那次赢。
 		if (my !== scanSeq) return;
@@ -182,7 +191,7 @@ async function doShake(modes) {
 	let folded = 0, failed = 0;
 	for (const f of targets) {
 		const items = kinds.map((kind) => ({ kind, entry: -1, block: null, aggregate: true }));
-		const out = await api.apply(f.path, f.snapshot, items);
+		const out = await api.apply(f.path, f.snapshot, items, getState().keepTurns);
 		if (out.ok && out.data && out.data.ok) { folded += out.data.folded || 0; pushLog("已瘦身 " + shortName(f.name, 22) + "：" + (out.data.folded || 0) + " 块"); }
 		else { failed += 1; pushLog("瘦身失败 " + shortName(f.name, 22) + "：" + ((out.data && out.data.reason) || out.error || "未知原因")); }
 	}
@@ -236,7 +245,9 @@ async function doApply() {	if (applying) return;
 			setState({
 				phase: PHASE.APPLY,
 				progress: { done: i, total: groups.length, note: "执行中 " + (i + 1) + "/" + groups.length + "：" + g.name.slice(0, 18) + "…" },
-			});			const res = await api.apply(g.path, g.snapshot, g.entries);			if (!res.ok) {
+			});
+			const res = await api.apply(g.path, g.snapshot, g.entries, getState().keepTurns);
+			if (!res.ok) {
 				failed += 1;
 			const why = res.error || "服务没给原因（这条本身是缺陷：失败必须说出为什么）";
 			lines.push('<span class="no">✕ 失败</span>  ' + g.name.slice(0, 30) + "  " + why);
@@ -250,6 +261,7 @@ async function doApply() {	if (applying) return;
 				if (r.usersMerged) bits.push("并 user " + r.usersMerged);
 				if (r.folded) bits.push("折 " + r.folded);
 				if (r.cascadedEdits) bits.push("级联 " + r.cascadedEdits);
+				if (r.cleaned) bits.push("清签名 " + r.cleaned);
 				if (r.relinked) bits.push("接链成功 " + r.relinked);
 				if (r.relinkSkipped) bits.push("接链跳过 " + r.relinkSkipped);
 				const outcome = bits.length ? bits.join(" · ") : "无变化";
@@ -260,23 +272,6 @@ async function doApply() {	if (applying) return;
 				} else {
 					lines.push('<span class="ok">✓ 执行完成</span>  ' + g.name.slice(0, 30) +
 						"  " + g.sizeMB + " → " + r.sizeMB + " MB   " + outcome + "   " + (r.backup ? "备份 " + r.backup : "未写盘"));
-				}
-			} else if (r.stale && !g.__retried) {
-				// 自愈：文件在扫描后变过。不让人看到「拒绝」，重新扫一次再提交同样意图。
-				// 后端按内容指纹定位，重扫后 sig 仍对得上，所以这一次几乎必然成功。
-				g.__retried = true;
-				const fresh = await api.scan();
-				const again = (fresh.ok ? fresh.data : []).find((x) => x.path === g.path);
-				if (again) g.snapshot = again.snapshot;
-				const retry = await api.apply(g.path, g.snapshot, g.entries);
-				if (retry.ok && retry.data && retry.data.ok) {
-					const rr = retry.data;
-					lines.push('<span class="ok">✓ 执行完成</span>  ' + g.name.slice(0, 30) +
-						"  " + g.sizeMB + " → " + rr.sizeMB + " MB   " + (rr.folded ? "折 " + rr.folded : "无变化") + "   备份 " + rr.backup);
-				} else {
-					failed += 1;
-					const why2 = (retry.data && retry.data.reason) || retry.error || "重试后仍失败";
-					lines.push('<span class="no">✕ 拒绝</span>  ' + g.name.slice(0, 30) + "  " + why2);
 				}
 			} else if (r.note && !r.checks) {
 				// 「这一类没有可做的事」不是失败：不写盘、不改文件，只是没有工作。

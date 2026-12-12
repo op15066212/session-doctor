@@ -336,8 +336,10 @@ function foldText(s, o, label) {
 }
 export function findAnomalies(entries, opts = {}) {
   const o = { ...DEFAULTS, ...opts };
-  // 两段：算一次，然后只读判定。check-index-readonly.mjs 静态看着这条边界。
-  return judgeEntries(entries, o, buildIndexes(entries, o));
+  // 在建立异常索引前截取扫描源，最近用户大轮不进入任何异常判定。
+  const scoped = entries.slice(0, cutoffIndex(entries, o.keepTurns));
+  const scopedOptions = { ...o, keepTurns: 0 };
+  return judgeEntries(scoped, o, buildIndexes(scoped, scopedOptions));
 }
 
 /**
@@ -636,12 +638,7 @@ const out = [];
   }
   // 统一补内容指纹（2026-12-10）：所有「折某一块」的项都能在执行时按内容定位，
   // 免疫 id 重生成与条目重排 —— 会话开着 pi agent 时正是这样变的。
-  // 2026-12-11 用户要求：落在最近 3 个大轮内的，从一开始就不进入候选 ——
-  // 不是「扫出来再拦一道」，是「它根本不该出现在列表里」。一个 user 消息 = 一个大轮，
-  // cutoffIndex 数的就是 user 消息（不是条目）。之前只有瘦身类看 cut，
-  // 状态快照（stale-custom）、死调用、坏结构修复都不看，于是能改到最近几轮正在用的对话里。
-  // 这一处剔除覆盖全部异常类，以后新增的类也自动进不来。整条在保护区内就整条不算。
-  const candidate = out.filter((a) => a.entry < idx.cut);
+  const candidate = out;
   for (const a of candidate) {
     const e = entries[a.entry];
     const blk = e && e.message && Array.isArray(e.message.content) ? e.message.content[a.block] : null;

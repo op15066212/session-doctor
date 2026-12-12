@@ -28,6 +28,7 @@ const listeners = new Set();
 
 let state = {
 	phase: PHASE.IDLE,
+	keepTurns: 3,
 	files: [],
 	/** 当前选中：ALL 或文件下标 */
 	cur: ALL,

@@ -19,7 +19,7 @@ const html = htm.bind(h);
 const ROW = 34;
 
 /* ── 顶栏 ────────────────────────────────────────── */
-export function TopBar({ state, onScan, page, onSetPage, pages = [] }) {
+export function TopBar({ state, onScan, onKeepTurns, page, onSetPage, pages = [] }) {
 	const busy = state.phase === PHASE.SCAN || state.phase === PHASE.APPLY;
 	const label = state.phase === PHASE.SCAN ? "扫描中"
 		: state.phase === PHASE.APPLY ? "执行中"
@@ -38,6 +38,10 @@ export function TopBar({ state, onScan, page, onSetPage, pages = [] }) {
 						onClick=${() => onSetPage && onSetPage(p.id)}>${p.title}<span>${p.sub}</span></button>`)}
 			</nav>
 			<div class="spacer"></div>
+			<label class="skip-turns" for="skipTurns">跳过最近
+				<input id="skipTurns" type="number" min="0" max="1000" step="1" value=${state.keepTurns}
+					disabled=${busy} onChange=${onKeepTurns} style="width:5em;margin:0 .4em" />个大轮
+			</label>
 			<button id="btnScan" class="btn primary" disabled=${busy} onClick=${onScan}>
 				<span class="spin ${busy ? "on" : ""}" aria-hidden="true"></span>
 				<span id="btnScanLabel">${label}</span>

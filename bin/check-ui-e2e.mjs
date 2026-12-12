@@ -213,6 +213,7 @@ const t = (label, ok, detail) => checks.push([label, Boolean(ok), detail]);
 t("启动即扫描中（按钮禁用）", res.initial.btnDisabled === true, res.initial.phase);
 t("启动即有转圈", res.initial.spin === true);
 t("扫描完成后按钮可点", res.afterScan.btnDisabled === false, res.afterScan.phase);
+	t("前端默认跳过三大轮，改为一轮后可恢复", res.turns?.join(",") === "3,1,3", JSON.stringify(res.turns));
 t("扫描完成后转圈停", res.afterScan.spin === false);
 t("扫描完成后状态点变绿", String(res.afterScan.dot || "").includes("ok"), res.afterScan.dot);
 t("扫描完成显示时间戳与耗时", /\d\d:\d\d:\d\d · \d+\.\ds/.test(res.afterScan.stamp || ""), res.afterScan.stamp);

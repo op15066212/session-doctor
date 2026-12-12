@@ -35,7 +35,7 @@ import { exec, spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
 import { answerSet } from './lib/three-layer.mjs';
-import { readSession, findAnomalies, blockSig, KIND as KINDS, applyChosen, applyFold, FOLDABLE, STRIPPABLE, measure, verify, writeWithBackup, CLEANABLE, DEFAULTS, applyRelink, applyClean, pruneBackups, sessionFileRevision, assertSessionRevision } from "./lib/session-fix.mjs";
+import { readSession, cutoffIndex, findAnomalies, applyChosen, applyFold, FOLDABLE, STRIPPABLE, measure, verify, writeWithBackup, CLEANABLE, DEFAULTS, applyRelink, applyClean, pruneBackups, sessionFileRevision, assertSessionRevision } from "./lib/session-fix.mjs";
 
 const args = process.argv.slice(2);
 const pickArg = (name, dflt) => {
@@ -62,7 +62,13 @@ const FOLD_OPTS = { ...DEFAULTS, minBytes: 2048 };
 const SAME_KIND_CAP = 200;
 // 默认跳过最后几条：会话文件一直在写，尾巴随时变。把尾巴排除在扫描面之外，
 // 「扫描后有变化」就不会把整批执行打回去。
-const TAIL_SKIP = 3;
+const parseKeepTurns = (value) => {
+	if (value === undefined || value === null) return DEFAULTS.keepTurns;
+	if (typeof value !== "number" && (typeof value !== "string" || !/^\d+$/.test(value))) throw new Error("跳过大轮数必须为整数");
+	const count = Number(value);
+	if (!Number.isSafeInteger(count) || count < 0 || count > 1000) throw new Error("跳过大轮数必须为 0 到 1000 的整数");
+	return count;
+};
 // 快照只比前这么多条：会话是 append-only，只追加不该判过期。
 const SNAPSHOT_MAX = 200;
 // 扫描并发：10 个文件串行要 5 到 6 秒，并发 4 之后约 2 秒。
@@ -166,7 +172,7 @@ function groupOf(kind) {
 	return "other";
 }
 
-async function scanOne(f) {
+async function scanOne(f, keepTurns = DEFAULTS.keepTurns) {
 		let data;
 		let revision;
 		let stamp = "";
@@ -175,7 +181,7 @@ async function scanOne(f) {
 			const st = statSync(f.path);
 			stamp = cacheStamp(st);
 			const hit = SCAN_CACHE.get(f.path);
-			if (hit && hit.stamp === stamp) return hit.result;
+			if (hit && hit.stamp === stamp + ":" + keepTurns) return hit.result;
 			revision = sessionFileRevision(f.path);
 			data = await readSession(f.path);
 			assertSessionRevision(f.path, revision);
@@ -185,8 +191,8 @@ async function scanOne(f) {
 		}
 		const { lines, entries } = data;
 		const snapshot = snapshotOf(lines, revision);
-		const scanScope = entries;
-		const raw = findAnomalies(scanScope).map((a) => withCandidateId(a, entries));
+
+		const raw = findAnomalies(entries, { keepTurns }).map((a) => withCandidateId(a, entries));
 		/**
 		 * 同类超过 SAME_KIND_CAP 条就折叠成**一条聚合项**。
 		 *
@@ -217,9 +223,9 @@ async function scanOne(f) {
 			sizeMB: +(f.size / 1048576).toFixed(1),
 			entries: entries.length,
 			anomalies,
-		// 大体积口径照 pi-context-shake 的公开阈值（工具结果/文本 > 2048 字节，最近轮次也算）。
+		// 大体积口径照 pi-context-shake 的公开阈值（工具结果/文本 > 2048 字节，同样跳过最近大轮）。
 		// 复用同一个 findAnomalies，只换 opts —— 不另写一套判定。
-		slim: findAnomalies(scanScope, { minBytes: 2048, keepTurns: 3 })
+		slim: findAnomalies(entries, { minBytes: 2048, keepTurns })
 			// 老轮次图片走「摘块」（STRIPPABLE），所以两者都要收，否则它根本到不了界面。
 		.filter((a) => FOLDABLE.includes(a.kind) || STRIPPABLE.includes(a.kind))
 			.sort((x, y) => y.bytes - x.bytes)
@@ -227,7 +233,7 @@ async function scanOne(f) {
 			.map((a) => ({ ...withCandidateId(a, entries), group: groupOf(a.kind) })),
 			saveBytes: anomalies.reduce((n, a) => n + a.bytes, 0),
 		};
-		SCAN_CACHE.set(f.path, { stamp, result });
+		SCAN_CACHE.set(f.path, { stamp: stamp + ":" + keepTurns, result });
 		return result;
 }
 
@@ -248,12 +254,12 @@ function cacheStamp(st) {
 	return String(st.mtimeMs) + ":" + String(st.size);
 }
 
-async function scanAll() {
+async function scanAll(keepTurns = DEFAULTS.keepTurns) {
 	const files = listFiles();
 	const out = [];
 	// 有界并发：一个文件几万条，解析是 CPU 活；串行会把 10 个文件的耗时加成一条线。
 	for (let i = 0; i < files.length; i += SCAN_CONCURRENCY) {
-		const part = await Promise.all(files.slice(i, i + SCAN_CONCURRENCY).map(scanOne));
+		const part = await Promise.all(files.slice(i, i + SCAN_CONCURRENCY).map(f => scanOne(f, keepTurns)));
 		for (const item of part) if (item) out.push(item);
 	}
 	return out;
@@ -311,23 +317,26 @@ export function createDoctorServer() {
 		}
 		if (url.pathname === "/api/scan") {
 			const t = Date.now();
+			const keepTurns = parseKeepTurns(url.searchParams.get("keepTurns"));
 					const stampAll = listFiles().map((f) => {
 			try { const st = statSync(f.path); return f.path + ":" + st.mtimeMs + ":" + st.size; }
 			catch { return f.path + ":-1"; }
 		}).join("|");
-		if (stampAll === SCAN_ALL_CACHE.stamp && SCAN_ALL_CACHE.body) {
+		if (stampAll + ":" + keepTurns === SCAN_ALL_CACHE.stamp && SCAN_ALL_CACHE.body) {
 			res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
 			res.end(SCAN_ALL_CACHE.body);
 			return;
 		}
-		const files = await scanAll();
-		SCAN_ALL_CACHE = { stamp: stampAll, body: JSON.stringify(files) };
+		const files = await scanAll(keepTurns);
+		SCAN_ALL_CACHE = { stamp: stampAll + ":" + keepTurns, body: JSON.stringify(files) };
 			console.log("扫描 " + files.length + " 个文件，用时 " + (Date.now() - t) + "ms");
 			json(200, files);
 			return;
 		}
 		if (url.pathname === "/api/apply" && req.method === "POST") {
 			const body = JSON.parse(await readBody(req));
+			const keepTurns = parseKeepTurns(body.keepTurns);
+			const foldOpts = { ...FOLD_OPTS, keepTurns };
 			const target = resolve(String(body.path || ""));
 			// 只允许扫描根目录下的 .jsonl：挡住「随便传个路径让我覆盖」。
 			// 只接受扫描根目录之下的 .jsonl。多项目布局下根是 sessions/，项目层是它的子目录，
@@ -336,28 +345,22 @@ export function createDoctorServer() {
 				json(400, { ok: false, reason: "路径不在会话目录内" });
 				return;
 			}
-			let staleNotice = null;
-			let healed = false;
 			const revision = sessionFileRevision(target);
 			const { lines, entries } = await readSession(target);
 			assertSessionRevision(target, revision);
-			if (typeof body.snapshot !== "string" || body.snapshot !== snapshotOf(lines, revision)) {
-				staleNotice = "文件在扫描后变化过，仍按内容指纹执行";
-			}
-			const before = measure(lines);
+			const scanEnd = cutoffIndex(entries, keepTurns);
+			const sourceLines = lines.slice(0, scanEnd);
+			const sourceEntries = entries.slice(0, scanEnd);
+			const skippedLines = lines.slice(scanEnd);
+			const before = measure(sourceLines);
 			// 聚合项（entry=-1、aggregate=true）：服务端自己重新判定该类**全部**条目。
 			// 为什么不做成「界面传 12 万个下标」：那既超过请求体上限，又把判定复制到界面上 ——
 			// 判定只能有一处（Ax5）。这里复用的是同一个 findAnomalies。
 			const entriesIn = Array.isArray(body.entries) ? body.entries : [];
 			const aggKinds = new Set(entriesIn.filter((a) => a.aggregate).map((a) => a.kind));
-			const expanded = aggKinds.size
-				? findAnomalies(entries.slice(0, Math.max(0, entries.length - TAIL_SKIP))).filter((a) => aggKinds.has(a.kind))
-				: [];
-			const scoped = entries;
-			// 两套口径都要接受：常规（严格）与大体积（2048 字节）。
-			// 只认一套会让「瘦身页勾中的项」在执行时被判成过期。
-			const strict = findAnomalies(scoped);
-			const loose = findAnomalies(scoped, { minBytes: 2048, keepTurns: 3 });
+			const strict = findAnomalies(sourceEntries, { keepTurns: 0 });
+			const loose = findAnomalies(sourceEntries, { minBytes: 2048, keepTurns: 0 });
+			const expanded = strict.filter(a => aggKinds.has(a.kind));
 			const seen = new Set();
 			const currentAnomalies = [];
 			for (const a of [...strict, ...loose]) {
@@ -367,68 +370,22 @@ export function createDoctorServer() {
 				currentAnomalies.push({ ...a, anomalyId: id });
 			}
 			const currentById = new Map(currentAnomalies.map((a) => [a.anomalyId, a]));
-			// 先按内容指纹定位（2026-12-10 实测复现后加）：candidateId 的主体是 entries[entry].id，
-			// 而会话开着 pi agent 时文件会被重写（id 重生成、条目重排），于是扫描时选中的项在执行时
-			// 对不上号，整批被拒 —— 用户反复看到「选择项已过期」。目标块的内容没变就还是同一件事，
-			// 折它不因为别人改了别处而失效。
-				const wantedSigs = new Set(entriesIn.filter((a) => !a.aggregate && typeof a.sig === "string").map((a) => a.sig));
-			const sigToBlock = new Map();
-			if (wantedSigs.size) {
-				const kindsOfBlock = (b) => (b.type === "text" ? [KINDS.BIG_TEXT] : b.type === "thinking" ? [KINDS.BIG_THINKING] : b.type === "image" ? [KINDS.DUP_IMAGE, KINDS.IMAGE_OVERFLOW] : b.type === "toolCall" ? [KINDS.BIG_TOOLCALL] : []);
-				for (let i = 0; i < entries.length && sigToBlock.size < wantedSigs.size; i += 1) {
-					const e = entries[i];
-					const blocks = e && e.message && Array.isArray(e.message.content) ? e.message.content : null;
-					if (!blocks) continue;
-					for (let k = 0; k < blocks.length; k += 1) {
-						const b = blocks[k];
-						if (!b) continue;
-						for (const kind of kindsOfBlock(b)) {
-							const sig = blockSig(kind, b);
-							if (wantedSigs.has(sig) && !sigToBlock.has(sig)) sigToBlock.set(sig, { entry: i, block: k });
-						}
-					}
-				}
+			// 只认当前范围中的候选。内容相同但位置不唯一时要求重新扫描。
+			const bySig = new Map();
+			for (const a of currentAnomalies) {
+				if (a.sig) bySig.set(a.sig, bySig.has(a.sig) ? null : a);
 			}
 			const resolved = [];
-			const pendingKinds = new Map();
 			for (const item of entriesIn) {
 				if (item.aggregate) { resolved.push(item); continue; }
-				if (typeof item.sig === "string") {
-					const hit = sigToBlock.get(item.sig);
-					if (hit) { resolved.push({ ...item, entry: hit.entry, block: hit.block }); continue; }
-					pendingKinds.set(item.kind, (pendingKinds.get(item.kind) || 0) + 1);
-					continue;
-				}
-				const expected = currentById.get(item.anomalyId)?.anomalyId;
-				if (typeof expected !== "string" || item.anomalyId !== expected) {
-					json(200, { ok: false, stale: true, reason: "选择项已过期或不再对应当前异常，未写盘；请重新扫描" });
+				let hit = currentById.get(item.anomalyId);
+				if (item.sig && hit?.sig !== item.sig) hit = bySig.get(item.sig);
+				if (!hit || hit.kind !== item.kind || (item.repairCandidateId && item.repairCandidateId !== hit.repairCandidateId)) {
+					json(200, { ok: false, stale: true, reason: "选择项已变化或超出当前扫描范围，未写盘，请重新扫描" });
 					return;
 				}
-				resolved.push(item);
+				resolved.push(hit);
 			}
-			// 意图级补齐：目标块变了（文件被改写/重排），但人的意图是「折掉这 N 条这一类」。
-			// 在最新内容上按同一类重算，取前面的 N 条 —— 结果仍然是他要的，不让他重扫。
-			if (pendingKinds.size) {
-				const taken = new Set(resolved.filter((a) => !a.aggregate).map((a) => a.entry + ":" + a.block));
-				for (const [kind, need] of pendingKinds) {
-					const pool = findAnomalies(entries, { minBytes: 2048, keepTurns: 3 })						// 2026-12-11 真实环境定位：这里曾要求 a.block !== null，于是 block 为 null 的
-						// stale-custom（旧状态快照）全被挡掉 —— 界面上有 5987 条可删，服务端补齐时 pool 为空，
-						// 于是回「这一类已经清理干净」。block 是否 null 只决定走哪条执行路径，不是能不能处理。
-						.filter((a) => a.kind === kind);
-					let got = 0;
-					for (const a of pool) {
-						if (got >= need) break;
-						const key = a.entry + ":" + a.block;
-						if (taken.has(key)) continue;
-						taken.add(key);
-						resolved.push({ entry: a.entry, block: a.block, kind: a.kind });
-						got += 1;
-					}
-			}
-			}
-						// 2026-12-11 真实环境定位到根因：原来是「没有非聚合项就当无事可做」，
-			// 但聚合行（一行代表几万条）本身就是可执行项 —— 于是界面上有 5987 条可删，
-			// 服务端却说「这一类已经清理干净」。正确的判据是「一个可执行项都没有」。
 			if (resolved.length === 0) {
 				// 这一类已经干净了：不是失败，是没事可做。空手回去比报错更符合「点了就该有结果」。
 json(200, { ok: true, folded: 0, removed: 0, partial: false, note: "这一类已经清理干净，本次没有可处理的内容", sizeMB: Math.round(statSync(target).size / 104857.6) / 10 });
@@ -441,28 +398,28 @@ json(200, { ok: true, folded: 0, removed: 0, partial: false, note: "这一类已
 			// 原来的第 9 行变成第 8 行，而 chosen 里记的还是 9，折的就成了别的块。
 			// 四步的顺序是判过的：接链与清签名都不改行数，折叠也不改行数，删除必须最后。
 			// 反过来先删再接链，chosen 里的下标整体错位，接的就是别的条目。
-			const rl = applyRelink(lines, entries, chosen);
+			const rl = applyRelink(sourceLines, sourceEntries, chosen);
 			const cleanIds = chosen.filter((a) => CLEANABLE.includes(a.kind)).map((a) => entries[a.entry]?.id).filter((id) => typeof id === 'string');
-			const cl = applyClean(rl.lines, entries, chosen);
+			const cl = applyClean(rl.lines, sourceEntries, chosen);
 			if (cl.cleaned) {
 				const cleanCheck = verify(measure(rl.lines), measure(cl.lines), { usersMerged: 0, asstRemoved: 0, editsRevoked: 0, thinkRemoved: 0, signatureOnly: true, cleanIds, cleaned: cl.cleaned });
 				if (!cleanCheck.ok) { json(200, { ok: false, reason: "清签名改变了其他内容，已拒绝写盘", checks: cleanCheck.checks }); return; }
 			}
-			const fold = applyFold(cl.lines, cl.lines.map(l => { try { return JSON.parse(l); } catch { return null; } }), chosen, FOLD_OPTS);
+			const fold = applyFold(cl.lines, cl.lines.map(l => { try { return JSON.parse(l); } catch { return null; } }), chosen, foldOpts);
 			// 折叠改过内容，重新解析一遍给删除那一步用（行数与顺序都没变，下标仍然对齐）。
 			const foldedEntries = fold.lines.map((l) => { try { return JSON.parse(l); } catch { return null; } });
 			// 按勾选执行，**不重新判断异常**：界面里人勾了 3 条却删了 50 条是不可接受的。
 			// 只有两件结构必需的事会连带发生：级联删死引用、合并相邻 user（都会如实报数）。
 			const rm = applyChosen(fold.lines, foldedEntries, chosen);
-			const afterFold = rm.lines; // 四步之后：接链 → 清签名 → 折叠 → 删除
-			const after = measure(afterFold);
+			const afterFold = [...rm.lines, ...skippedLines];
+			const after = measure(rm.lines);
 			// editsRevoked 必传：context_edit 的 dup 规则删的正是「每个 target 唯一的那条复制品」，
 			// 那是有意撤销（模型下一轮会看到完整 thinking），但必须可数、可对账。
 			// 不传的话 verify 会按「一条都不许少」判，任何 dup 清理都被拒 —— 2026-11-26 实测。
 			// cleanIds 必传：清签名要逐条核对「选中且仍存活的那些不再带签名」。
 			// 不传的话 verify 只按数量判，遇到「条目同时被判为孤立思考、整条被删」就会误红。
 			const v = verify(before, after, { relinked: rl.relinked, compactionRelinkIds: rl.compactionRelinkIds, cleaned: cl.cleaned, cleanIds, usersMerged: rm.usersMerged, asstRemoved: rm.asstRemoved, editsRevoked: rm.editsRevoked, thinkRemoved: rm.thinkRemoved, foldsImages: true, maxImages: DEFAULTS.maxImages });
-			if (!v.ok && !healed) {
+			if (!v.ok) {
 				json(200, { ok: false, reason: "结构判据不通过，已拒绝写盘", checks: v.checks, relinkSkipped: rl.skipped, relinkSkipReasons: rl.skipReasons });
 				return;
 			}
@@ -481,69 +438,16 @@ json(200, { ok: true, folded: 0, removed: 0, partial: false, note: "这一类已
 				return;
 			}
 			const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-			// 写前对拍（2026-12-10）：会话开着 pi agent 时，读完之后文件还会继续追加消息。
-		// 纯追加就把它接回尾部 —— 不丢新消息，也不用整批判过期；不是纯追加就拒绝，
-		// 因为那意味着历史被改写，折叠用的下标不再可信。两种结果都是明确的，没有静默。
-		let outLines = afterFold;
-		let expectRev = revision;
-		try {
-			// 必须用同一个读法对拍：readSession 会跳过空行，而 readFileSync().split 会保留，
-			// 两边不同源就永远判「不是纯追加」—— 2026-12-10 实测：会话停着也 100% 失败。
+			// 只接受纯追加。等长改写和截断都会使刚验证的修复失效。
+			const expectRev = sessionFileRevision(target);
 			const { lines: curLines } = await readSession(target);
-			if (curLines.length !== lines.length) {
-				let same = true;
-				const n = Math.min(lines.length, curLines.length);
-				for (let i = 0; i < n; i += 1) if (curLines[i] !== lines[i]) { same = false; break; }
-				// 自愈（2026-12-10）：历史被改写时不拒绝，直接在最新内容上按同一类重新折一遍。
-				// 人的意图是「折掉这 N 条这一类」；文件变了不该让这个意图作废，只该让「用哪些下标」作废。
-				// 自愈路径不做接链/清签名：那是历史修复，历史已被改写过就不可信，宁可少做也不误修。
-				const wanted = new Map();
-				for (const a of chosen) wanted.set(a.kind, (wanted.get(a.kind) || 0) + 1);
-				const freshEntries = curLines.map((l) => { try { return JSON.parse(l); } catch { return null; } });
-				const healPool = findAnomalies(freshEntries, { minBytes: 2048, keepTurns: 3 });
-				const rechosen = [];
-				for (const [kind, need] of wanted) {
-					let got = 0;
-					for (const a of healPool) {
-						if (got >= need) break;
-						if (a.kind !== kind || a.block === null) continue;
-						rechosen.push({ entry: a.entry, block: a.block, kind: a.kind });
-						got += 1;
-					}
-				}
-				if (!rechosen.length) {
-					json(200, { ok: true, folded: 0, removed: 0, partial: false, note: "文件已变化，且这一类当前没有可折的内容", sizeMB: Math.round(curLines.join(String.fromCharCode(10)).length / 104857.6) / 10 });
-					return;
-				}
-				const healFold = applyFold(curLines, freshEntries, rechosen, FOLD_OPTS);
-				const healEntries = healFold.lines.map((l) => { try { return JSON.parse(l); } catch { return null; } });
-				const healChosen = applyChosen(healFold.lines, healEntries, rechosen);
-				outLines = healChosen.lines;
-				healed = true;
-				expectRev = sessionFileRevision(target);
-				outLines = afterFold.concat(curLines.slice(lines.length));
+			assertSessionRevision(target, expectRev);
+			if (curLines.length < lines.length || lines.some((line, i) => line !== curLines[i])) {
+				json(200, { ok: false, stale: true, reason: "修复期间历史已变化，未写盘，请重新扫描" });
+				return;
 			}
-			expectRev = sessionFileRevision(target);
-		} catch { /* 读不到就交给 writeWithBackup 的原校验 */ }
-		// 落盘前最后一道（2026-12-10）：保证写出去的文件里没有悬空 parentId。
-		// 断链的后果比多折几块严重得多——断点之后整段历史在界面里全看不见。
-		// 所以这里不靠上游各步「应该已经接好」，而是写完前自己对一遍，发现悬空就接回时间上的前一条。
-		let fixedDangling = 0;
-		try {
-			const parsedOut = outLines.map((l) => { try { return JSON.parse(l); } catch { return null; } });
-			const idsOut = new Set(parsedOut.filter(Boolean).map((e) => e.id).filter((x) => typeof x === "string"));
-			for (let i = 0; i < parsedOut.length; i += 1) {
-				const e = parsedOut[i];
-				if (!e || typeof e.parentId !== "string" || !e.parentId || idsOut.has(e.parentId)) continue;
-				let j = i - 1;
-				while (j >= 0 && !(parsedOut[j] && typeof parsedOut[j].id === "string")) j -= 1;
-				if (j < 0) continue;
-				e.parentId = parsedOut[j].id;
-				outLines[i] = JSON.stringify(e);
-				fixedDangling += 1;
-			}
-		} catch { /* 结构异常时交给 verify */ }
-		const { backup } = writeWithBackup(target, outLines, join(BACKUP_ROOT, stamp), expectRev);
+			const outLines = afterFold.concat(curLines.slice(lines.length));
+			const { backup } = writeWithBackup(target, outLines, join(BACKUP_ROOT, stamp), expectRev);
 			// 备份只写不删会无界增长（实测 131 份 / 6.1 GB）。每次写完顺带收一次：
 			// 留最近 10 份、且不超过 7 天。清理失败不影响这次执行（备份是退路，不是主线）。
 			let pruned = null;

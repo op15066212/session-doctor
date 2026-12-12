@@ -3,12 +3,11 @@
 // 服务的真实事故（2026-11-26）：subagent-artifacts/*_transcript.jsonl 被当成会话扫进来，
 // 报出「思考签名」，执行时 applyClean 按 id 找不到目标（cleaned=0），删除那一步却按下标删了它 ——
 // 结构判据因此变红、拒绝写盘；界面显示「清签名条数 32 → 0，清 0」，人看不懂为什么。
-import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdirSync, writeFileSync, rmSync, readFileSync, mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
-const DIR = join(tmpdir(), 'session-doctor-scope');
-rmSync(DIR, { recursive: true, force: true });
+const DIR = mkdtempSync(join(tmpdir(), "session-doctor-scope-"));
 mkdirSync(join(DIR, 'proj-a', 'subagent-artifacts'), { recursive: true });
 
 // 一份真会话（有 id / parentId / type）
@@ -17,7 +16,7 @@ writeFileSync(join(DIR, 'proj-a', 's1.jsonl'), JSON.stringify({ type: 'message',
 writeFileSync(join(DIR, 'proj-a', 'subagent-artifacts', 'x_transcript.jsonl'), JSON.stringify({ version: 1, recordType: 'message', role: 'assistant', text: '子代理输出', timestamp: '2026-11-26T00:00:01.000Z' }) + '\n');
 
 process.env.SESSION_DOCTOR_DIR = DIR;
-process.env.SESSION_DOCTOR_BACKUP = join(DIR, '..', 'session-doctor-scope-backup');
+process.env.SESSION_DOCTOR_BACKUP = join(DIR, 'backups');
 const { startServer } = await import('./session-doctor.mjs');
 const server = await startServer({ port: 7795 });
 let fail = 0;
@@ -29,9 +28,40 @@ try {
   ok('扫到真会话', names.some((n) => n === 's1.jsonl'), names.join(',') || '空');
   ok('不扫子代理记录', !names.some((n) => n.includes('transcript')), names.join(',') || '空');
   ok('文件数 = 1', data.length === 1, String(data.length));
+  if (server.reused) throw Error('需要独立测试服务');
+  const path = join(DIR, 'proj-a', 'turns.jsonl');
+  const rows = [];
+  for (let i = 0; i < 5; i++) {
+    for (const role of ['user', 'assistant']) {
+      const id = 'e' + rows.length;
+      const parentId = rows.length ? 'e' + (rows.length - 1) : null;
+      const text = role === 'user' ? '问' + i : '答' + i + 'a'.repeat(50000);
+      rows.push(JSON.stringify({type:'message',id,parentId,message:{role,content:[{type:'text',text}]}}));
+    }
+  }
+  const original = rows.join('\n') + '\n';
+  writeFileSync(path, original);
+  const base = 'http://127.0.0.1:' + server.port + '/api/';
+  async function scan(query) {
+    const files = await (await fetch(base + 'scan' + query)).json();
+    return files.find(f => f.name === 'turns.jsonl');
+  }
+  const file = await scan('');
+  const all = await scan('?keepTurns=0');
+  const one = await scan('?keepTurns=1');
+  ok('默认、全量、跳一轮分别扫描 2、5、4 项', [file,all,one].map(f => f.slim.length).join() === '2,5,4');
+  const apply = async entries => (await fetch(base+'apply', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path,snapshot:file.snapshot,entries,keepTurns:3})})).json();
+  const stale = await apply([all.slim.at(-1)]);
+  ok('跳过区选择已失效', stale.stale && readFileSync(path,'utf8') === original);
+  const result = await apply(file.slim);
+  ok('只折前两轮，后面三轮原样保留', result.folded === 2 && readFileSync(path,'utf8').endsWith(rows.slice(4).join('\n')+'\n'), result.reason);
 } finally {
   if (!server.reused) await server.close();
   rmSync(DIR, { recursive: true, force: true });
 }
+  const { findAnomalies } = await import('./lib/session-fix.mjs');
+  const recent = { role: 'assistant', get content() { throw Error('检查了跳过区'); } };
+  const turn = [{ message: { role: 'user' } }, { message: recent }, { message: recent }];
+  ok('索引前跳过三大轮', findAnomalies([...turn, ...turn, ...turn]).length === 0);
 console.log(fail === 0 ? 'RESULT=PASS' : 'RESULT=FAIL ' + fail);
 process.exit(fail === 0 ? 0 : 1);

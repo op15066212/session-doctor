@@ -181,6 +181,12 @@ app.whenReady().then(async () => {
 	try {
 		result.res.initial = await read();
 		result.res.afterScan = await waitIdle();
+		result.res.turns = [await js('document.querySelector("#skipTurns").value')];
+		for (const turns of [1, 3]) {
+			await js('(()=>{const el=document.querySelector("#skipTurns");el.value='+turns+';el.dispatchEvent(new Event("change",{bubbles:true}))})()');
+			await waitIdle();
+			result.res.turns.push(await js('localStorage.getItem("sd.keepTurns")'));
+		}
 		// 拖动实验：用真实 mouse 事件驱动，不是直接改样式 —— 判的是「绑没绑事件」。
 		await step("dragSplit", `(async () => {
 			const v = document.querySelector(".vsplit");
