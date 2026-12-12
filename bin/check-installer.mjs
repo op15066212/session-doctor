@@ -40,13 +40,11 @@ try {
   console.log(execFileSync(process.execPath, [path.join(root, "bin/check-installed-app.mjs"), "--app", app, "--electron", path.join(payload, "会话医生.exe")], { encoding: "utf8", timeout: 30000 }).trim());
   console.log("PASS final NSIS payload: version " + version + ", 3 canonical source files exact, no test dependencies");
 } finally {
-	// Windows 上 Electron 进程退出后句柄还会占一小会儿：立刻 rm 会 EPERM，
-	// 判据就变成「你的机器忙不忙」的判据。重试几次，仍不行才真报出来。
-	for (let i = 0; i < 6; i++) {
-		try { fs.rmSync(temp, { recursive: true, force: true }); break; }
-		catch (e) {
-			if (i === 5) throw e;
-			await new Promise((r) => setTimeout(r, 300));
-		}
-	}
+  // Electron 在 Windows 上可能暂时占用文件。清理失败要报错，但不能覆盖安装校验的原始异常。
+  try {
+    fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  } catch (error) {
+    console.error("Failed to remove temporary installer payload:", error);
+    process.exitCode = 1;
+  }
 }
