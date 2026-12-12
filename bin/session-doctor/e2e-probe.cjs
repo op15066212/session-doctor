@@ -24,6 +24,7 @@ const write = () => {
 	try { fs.writeFileSync(OUT, JSON.stringify(result)); } catch { /* 写不出就算了 */ }
 };
 
+let watchdog;
 app.whenReady().then(async () => {
 	// backgroundThrottling: false —— 关掉后台节流。
 	// 为什么必须（2026-11-25 实测）：窗口 show:false 时 Chromium 把定时器与渲染帧压到极低频，
@@ -32,7 +33,7 @@ app.whenReady().then(async () => {
 	// 判据因此红在一片假象上（界面是对的，读数陈旧）。这不是界面 bug，是测具 bug。
 	// 卡住就自己退出并留下位置：判据只看到「没有写出结果」时，分不清是页面没加载、
 // 还是第 N 步等不到条件。watchdog 把 lastStep 写进同一份结果文件，退出码 1。
-	const watchdog = setTimeout(() => {
+	watchdog = setTimeout(() => {
 		result.watchdog = "卡在 " + (result.lastStep || "启动/加载") + "（" + WATCHDOG_MS + " ms 未完成）";
 		write();
 		app.exit(1);
@@ -136,6 +137,8 @@ app.whenReady().then(async () => {
 	const stepErrors = [];
 	const stepMs = {};
 	const step = async (label, code) => {
+		// 单步无进展才算卡住；父进程另有整轮硬超时。
+		watchdog.refresh();
 		result.lastStep = label;
 		const t0 = Date.now();
 		try { return await js(code); }

@@ -12,7 +12,7 @@
  * 用法：node bin/check-ui-e2e.mjs [--headful]
  *   --headful 显示窗口（调试用）
  */
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { findElectron } from "./lib/electron-env.mjs";
 import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync, statSync, copyFileSync } from "node:fs";
 import { dirname, join, basename } from "node:path";
@@ -52,13 +52,13 @@ writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "probe", version
 const probeSrc = readFileSync(PROBE_SRC, "utf8");
 // 生成文件后**先做语法检查**再 spawn：语法坏时 Electron 会弹一个原生错误框
 // 并一直挂着等「确定」，判据就在那里空转到超时（2026-11-25 实测，白等了 20 分钟）。
-try {
-	new Function(probeSrc);
-} catch (error) {
-	console.log("探针语法错（未启动 Electron）：" + error.message);
+const syntax = spawnSync(process.execPath, ["--check", "--input-type=commonjs"], { input: probeSrc, encoding: "utf8" });
+if (syntax.status !== 0) {
+	console.log("探针语法错（未启动 Electron）：" + (syntax.error?.message || syntax.stderr));
 	process.exit(1);
 }
 writeFileSync(join(dir, "main.cjs"), probeSrc);
+rmSync(join(dir, "out.json"), { force: true });
 
 // ── 沙箱：判据在**副本**上跑 ──
 // 复制最小的两个真实会话进临时目录，再让服务只扫这个目录。
@@ -199,9 +199,9 @@ if (!existsSync(outFile)) {
 	if (!server.reused) await server.close();
 	process.exit(1);
 }
-const { res, errors, fatal } = JSON.parse(readFileSync(outFile, "utf8"));
-if (fatal) {
-	console.log("探针异常：\n" + fatal);
+const { res, errors, fatal, watchdog, lastStep } = JSON.parse(readFileSync(outFile, "utf8"));
+if (fatal || watchdog || code !== 0) {
+	console.log("探针异常：\n" + (fatal || watchdog || ("退出码 " + code + "，最后一步：" + (lastStep || "启动/加载"))));
 	if (!server.reused) await server.close();
 	process.exit(1);
 }
