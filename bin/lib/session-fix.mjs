@@ -179,10 +179,22 @@ export function cutoffIndex(entries, keepTurns) {
   return 0;
 }
 
-/**
- * 认异常。返回的每条都带 entry（条目下标）与 block（content 内下标，删除类为 null），
- * 以及 bytes（能省多少）与 why（一句话说清为什么它不是内容）。
- */
+// 直接引用与父链分开索引。共享祖先只遍历一次，遇到环也会停止。
+function compactionProtection(entries, byId) {
+  const anchors = new Set();
+  const chain = new Set();
+  for (const e of entries) {
+    if (e?.type !== 'compaction' || typeof e.firstKeptEntryId !== 'string' || e.firstKeptEntryId === e.id) continue;
+    anchors.add(e.firstKeptEntryId);
+    for (let id of [e.parentId, e.firstKeptEntryId]) {
+      while (typeof id === 'string' && byId.has(id) && !chain.has(id)) {
+        chain.add(id);
+        id = byId.get(id).parentId;
+      }
+    }
+  }
+  return { anchors, chain };
+}
 /**
  * 建索引：一次扫完，产出判定段只读的全部预计算。
  *
@@ -210,21 +222,7 @@ export function buildIndexes(entries, o) {
     const e = entries[i];
     if (e?.type === "context_edit" && typeof e.targetId === "string") lastEditIdx.set(e.targetId, i);
   }
-  const compactionProtectedIds = new Set();
-  for (const e of entries) {
-    if (e?.type !== "compaction" || typeof e.firstKeptEntryId !== "string" || e.firstKeptEntryId === e.id) continue;
-    for (const start of [e.parentId, e.firstKeptEntryId]) {
-      let cur = start;
-      const seen = new Set();
-      while (typeof cur === "string" && !seen.has(cur)) {
-        seen.add(cur);
-        const ancestor = entryById.get(cur);
-        if (!ancestor) break;
-        compactionProtectedIds.add(cur);
-        cur = ancestor.parentId;
-      }
-    }
-  }
+  const { anchors: compactionAnchors, chain: compactionProtectedIds } = compactionProtection(entries, entryById);
   // 每种 system 内容的最后一次出现（保留最后一份）。
   const lastSystem = new Map();
   for (let i = 0; i < entries.length; i += 1) {
@@ -283,7 +281,7 @@ export function buildIndexes(entries, o) {
       if (!firstImageAt.has(h)) firstImageAt.set(h, key);
     }
   }
-  return { cut: cutoffIndex(entries, o.keepTurns), ids, entryById, lastEditIdx, lastSystem, deadCalls, assistantsByParent, firstImageAt, imageFirstAt, compactionProtectedIds };
+  return { cut: cutoffIndex(entries, o.keepTurns), ids, entryById, lastEditIdx, lastSystem, deadCalls, assistantsByParent, firstImageAt, imageFirstAt, compactionProtectedIds, compactionAnchors };
 }
 
 /** 块内容指纹：只跟「这一块本身」有关，与 entry.id、行号、顺序都无关。
@@ -337,12 +335,36 @@ function foldText(s, o, label) {
 	if (saved <= 0) return null;
 	return { next, saved };
 }
+function referencedIds(tail) {
+  const ids = new Set();
+  for (const e of tail) {
+    for (const id of [e?.parentId, e?.firstKeptEntryId, e?.targetId]) {
+      if (typeof id === 'string') ids.add(id);
+    }
+  }
+  return ids;
+}
+
+// 如果旧快照隔开两条提问，且后一条不能合并，保留它之前的连接点。
+// 扫描和执行共用这一集合，避免把无法安全删除的条目列为可清理。
+function deletionProtection(entries, tail) {
+  const frozen = referencedIds(tail);
+  const preserve = mergeProtection(entries, tail);
+  for (const e of entries) {
+    if (e?.message?.role === 'user' && preserve.has(e.id) && typeof e.parentId === 'string') {
+      frozen.add(e.parentId);
+    }
+    if (e?.type === 'compaction') frozen.add(e.firstKeptEntryId);
+  }
+  return frozen;
+}
 export function findAnomalies(entries, opts = {}) {
   const o = { ...DEFAULTS, ...opts };
-  // 在建立异常索引前截取扫描源，最近用户大轮不进入任何异常判定。
-  const scoped = entries.slice(0, cutoffIndex(entries, o.keepTurns));
-  const scopedOptions = { ...o, keepTurns: 0 };
-  return judgeEntries(scoped, o, buildIndexes(scoped, scopedOptions));
+  const end = cutoffIndex(entries, o.keepTurns);
+  const scoped = entries.slice(0, end);
+  const frozen = deletionProtection(scoped, entries.slice(end));
+  const candidates = judgeEntries(scoped, o, buildIndexes(scoped, { ...o, keepTurns: 0 }));
+  return candidates.filter(a => !REMOVABLE.includes(a.kind) || !frozen.has(scoped[a.entry]?.id));
 }
 
 /**
@@ -356,22 +378,19 @@ export function findAnomalies(entries, opts = {}) {
  * 若某个样本从绿变红，说明这两段之间还有没搬干净的共享状态。
  */
 export function judgeEntries(entries, o, idx) {
-  const { ids, entryById, lastEditIdx, lastSystem, deadCalls, assistantsByParent, imageFirstAt, compactionProtectedIds, cut } = idx;
-  		// 状态型 custom：只留每个 customType 的最后 KEEP 条，其余是纯累积。
-		// 2026-12-11 真实会话：goal-state 27993 条 / 30.98MB（占该文件 34%）。
-		// 它们不是历史内容，是「当前状态」的重复快照 —— 恢复时只看最新的。
-const out = [];
-		const KEEP_CUSTOM = 3;
-		const STATE_CUSTOM = new Set(["goal-state", "codemode-store", "codemode-usage", "pi-deck-goal-mode"]);
-		const customSeen = new Map();
-		for (let ci = entries.length - 1; ci >= 0; ci -= 1) {
-			const ce2 = entries[ci];
-			if (!ce2 || ce2.type !== "custom" || !STATE_CUSTOM.has(ce2.customType)) continue;
-			const seenN = (customSeen.get(ce2.customType) || 0) + 1;
-			customSeen.set(ce2.customType, seenN);
-			if (seenN <= KEEP_CUSTOM) continue;
-			out.push({ entry: ci, block: null, kind: KIND.STALE_CUSTOM, bytes: bytesOf(JSON.stringify(ce2)), why: "老的状态快照（" + ce2.customType + " 只保留最后 " + KEEP_CUSTOM + " 条）", preview: ce2.customType });
-		}
+  const { ids, entryById, lastEditIdx, lastSystem, deadCalls, assistantsByParent, imageFirstAt, compactionProtectedIds, compactionAnchors, cut } = idx;
+  const out = [];
+  const stateTypes = new Set(['goal-state', 'codemode-store', 'codemode-usage', 'pi-deck-goal-mode']);
+  const seen = new Map();
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const e = entries[i];
+    if (e?.type !== 'custom' || !stateTypes.has(e.customType)) continue;
+    const count = (seen.get(e.customType) ?? 0) + 1;
+    seen.set(e.customType, count);
+    if (count <= 3 || compactionAnchors.has(e.id)) continue;
+    out.push({ entry: i, block: null, kind: KIND.STALE_CUSTOM, bytes: bytesOf(JSON.stringify(e)),
+      why: '旧状态快照（' + e.customType + ' 保留最近 3 条和压缩恢复起点）', preview: e.customType });
+  }
   for (let i = 0; i < entries.length; i += 1) {
 		// 2026-12-11 分析真实会话：compaction 占 94MB 里的 23.23MB（25%）。
 		// 每次压缩存一份完整摘要，旧的会被更新的取代；老轮次的摘要折成头尾即可。
@@ -1026,27 +1045,14 @@ export function applyRelink(lines, entries, chosen) {
   return { lines: out, relinked, skipped, compactionRelinkIds, skipReasons };
 }
 
-export function applyRemoval(lines, entries, chosen) {
-  const protectedIds = new Set();
-  const byId = new Map(entries.filter((e) => typeof e?.id === "string").map((e) => [e.id, e]));
-  for (const e of entries) {
-    if (e?.type !== "compaction" || typeof e.firstKeptEntryId !== "string" || e.firstKeptEntryId === e.id) continue;
-    for (const start of [e.parentId, e.firstKeptEntryId]) {
-      let cur = start;
-      const seen = new Set();
-      while (typeof cur === "string" && !seen.has(cur)) {
-        seen.add(cur);
-        const ancestor = byId.get(cur);
-        if (!ancestor) break;
-        protectedIds.add(cur);
-        cur = ancestor.parentId;
-      }
-    }
-  }
-  // 状态快照（stale-custom）不受链保护：它不是内容，删了接链即可；
-  // 受保护的是 compaction 的 firstKeptEntryId 链 —— 那是恢复上下文用的。
-  // 2026-12-11 实测：不绕过时 goal-state 26627 条只删得动 3 条（其余都在链上被保护）。
-  const protectedOf = (a) => (a.kind === KIND.STALE_CUSTOM ? false : protectedIds.has(entries[a.entry]?.id));
+export function applyRemoval(lines, entries, chosen, protectedTail = []) {
+  const byId = new Map(entries.filter(e => typeof e?.id === 'string').map(e => [e.id, e]));
+  const { anchors, chain } = compactionProtection(entries, byId);
+  const frozen = deletionProtection(entries, protectedTail);
+  const protectedOf = a => {
+    const id = entries[a.entry]?.id;
+    return frozen.has(id) || (a.kind === KIND.STALE_CUSTOM ? anchors : chain).has(id);
+  };
   const drop = new Set(chosen.filter((a) => a.block === null && REMOVABLE.includes(a.kind) && !protectedOf(a)).map((a) => a.entry));
   // 被删条目里「parentId 本来就指向不存在的 id」的条数。
   //
@@ -1152,28 +1158,20 @@ export function applyRemoval(lines, entries, chosen) {
 }
 
 /** 折叠类：块内缩成「头 + 尾 + 标记」，块本身保留。 */
-/**
- * 删到不动点：删条目会**新产生**悬空 context_edit（被删的那条正好是某个 edit 的 target），
- * 于是第二轮又多出一条可删的。旧的 prune-session 手写了一版级联，界面那条路径没有，
- * 结果界面上执行后文件里留着 replacement=null 的悬空编辑（2026-11-25 迁移时对拍抓到的）。
- *
- * 轮数上限 5 只是防御：每轮至少删 1 条，正常文件 2 轮就到定点。
- * 返回值里的 cascaded 是「用户没勾、但必须连带删」的条数——界面要把它报出来，
- * 否则人以为只删了 3 条，磁盘上少了 4 条。
- */
-/**
- * 合并相邻的 user 消息（移植自 Claude Code filterWhitespaceOnlyAssistantMessages 的后半段）。
- *
- * 为什么必须有这一步：删掉两条提问之间唯一的 assistant，就留下连续两条 user。
- * API 要求 user/assistant 交替，连续两条 user 会让下一次请求直接 400 ——
- * 也就是说「清理」反而把会话弄坏了。Claude Code 在同一个过滤器里紧跟一步 mergeUserMessages，
- * 我第一版漏了这步（2026-11-25 对照源码时发现）。
- *
- * 只合并**链上直接相邻**的：前一条的 id 正好等于后一条的 parentId。
- * 反例（松一点就会踩）：同一次 flush 里的两条 user 在文件里相邻，但在链上是兄弟分支 ——
- * 按文件顺序合并会把两条独立分支并成一条，内容就此串线。
- */
-export function mergeAdjacentUsers(lines, entries) {
+// 只合并本次删除产生的新相邻对。旧相邻消息可能是独立轮次或上下文恢复起点。
+function mergeProtection(entries, protectedTail = []) {
+  const preserve = referencedIds(protectedTail);
+  for (let i = 0; i < entries.length; i += 1) {
+    const e = entries[i];
+    if (e?.type === 'compaction') preserve.add(e.firstKeptEntryId);
+    if (e?.type === 'context_edit') preserve.add(e.targetId);
+    if (e?.message?.role === 'user' && entries[i - 1]?.message?.role === 'user'
+        && e.parentId === entries[i - 1].id) preserve.add(e.id);
+  }
+  return preserve;
+}
+
+export function mergeAdjacentUsers(lines, entries, preserve = new Set()) {
   const byId = new Map();
   for (let i = 0; i < entries.length; i += 1) {
     const e = entries[i];
@@ -1185,14 +1183,15 @@ export function mergeAdjacentUsers(lines, entries) {
   for (let i = 0; i < entries.length; i += 1) {
     const e = entries[i];
     if (!e) { out.push(lines[i]); continue; }
-    const prev = out.length ? JSON.parse(out[out.length - 1]) : null;
-    const bothUser = e?.message?.role === "user" && prev?.message?.role === "user";
-    // 链上直接相邻才算同一条提问被拆开
-    const chained = bothUser && typeof e.parentId === "string" && prev.id === e.parentId;
-    if (chained) {
-      const prevContent = Array.isArray(prev.message.content) ? prev.message.content : [];
-      const curContent = Array.isArray(e.message.content) ? e.message.content : [];
-      prev.message.content = [...prevContent, ...curContent];
+    if (e.message?.role !== 'user' || preserve.has(e.id) || typeof e.id !== 'string'
+        || typeof e.parentId !== 'string' || !out.length) { out.push(lines[i]); continue; }
+    const prev = parseEntries([out.at(-1)])[0];
+    if (prev?.message?.role === 'user' && prev.id === e.parentId) {
+      const blocks = content => typeof content === 'string' ? [{ type: 'text', text: content }] : content;
+      const left = blocks(prev.message.content);
+      const right = blocks(e.message.content);
+      if (!Array.isArray(left) || !Array.isArray(right)) { out.push(lines[i]); continue; }
+      prev.message.content = [...left, ...right];
       // 时间戳保留较早的；其它字段不动。
       out[out.length - 1] = JSON.stringify(prev);
       mergedAway.add(e.id);
@@ -1233,6 +1232,7 @@ export function mergeAdjacentUsers(lines, entries) {
 }
 
 export function pruneAll(lines, entries, opts = {}, maxRounds = 5) {
+  const preserve = mergeProtection(entries);
   let cur = lines;
   let curEntries = entries;
   let removed = 0;
@@ -1279,10 +1279,9 @@ export function pruneAll(lines, entries, opts = {}, maxRounds = 5) {
       orphansDropped += r.orphansDropped || 0;
       curEntries = parseEntries(cur);
     }
-    // 合并相邻 user **每轮都做**，不只在删过条目时：上一轮的合并可能让链上又出现新的相邻对
-    // （合并把 A 接上 B 之后，B 与它新的 parent 也可能都是 user）。实测有文件需要第二轮才合并干净。
+    // 多次删除可能连续产生新相邻对。
     {
-      const m = mergeAdjacentUsers(cur, curEntries);
+      const m = mergeAdjacentUsers(cur, curEntries, preserve);
       if (m.merged) {
         cur = m.lines;
         usersMerged += m.merged;
@@ -1300,9 +1299,9 @@ export function pruneAll(lines, entries, opts = {}, maxRounds = 5) {
  * 与 pruneAll 的分工：pruneAll 是「全自动清一遍」（CLI 用），这个是「照勾选执行」（界面用）。
  * 界面里人勾了 3 条却删了 50 条，是不可接受的——所以这里绝不重新判断异常，
  * 唯一会连带发生的是两件**结构必需**的事：级联删死引用（在 applyRemoval 内）、
- * 合并相邻 user（API 要求交替）。两件都会如实报数。
+ * 合并本次删除产生的相邻 user。保护段只用于检查引用，不参与修改。
  */
-export function applyChosen(lines, entries, chosen) {
+export function applyChosen(lines, entries, chosen, protectedTail = []) {
   let cur = lines;
   let ce = entries;
   let stripped = 0;
@@ -1325,7 +1324,7 @@ export function applyChosen(lines, entries, chosen) {
   }
   const removable = chosen.filter((a) => a.block === null);
   if (removable.length) {
-    const r = applyRemoval(cur, ce, removable);
+    const r = applyRemoval(cur, ce, removable, protectedTail);
     cur = r.lines;
     removed += r.removed;
     rewired += r.rewired;
@@ -1336,9 +1335,9 @@ export function applyChosen(lines, entries, chosen) {
     editsRevoked += r.editsRevoked || 0;
     ce = parseEntries(cur);
   }
-  // 合并要迭代：连续三条 user 需要两轮（第一轮并 A+B，C 的 parent 指向 B，重连后第二轮才认得出）。
-  for (let round = 0; round < 5; round += 1) {
-    const m = mergeAdjacentUsers(cur, ce);
+  const preserve = removed ? mergeProtection(entries, protectedTail) : null;
+  for (let round = 0; preserve && round < 5; round += 1) {
+    const m = mergeAdjacentUsers(cur, ce, preserve);
     if (!m.merged) break;
     cur = m.lines;
     usersMerged += m.merged;

@@ -78,5 +78,50 @@ const fV = verify(fBefore, fAfter, { relinked: fRl.relinked, cleaned: fCl.cleane
 const caught = (fV.checks || []).filter((c) => !c[1] && /thinking 块数/.test(c[0])).length;
 ok("事故样本：漏传 thinkRemoved 时判据会红", caught === 1, "红 " + caught + " 条，块数 " + fBefore.thinkBlocks + " → " + fAfter.thinkBlocks);
 
-console.log(fail === 0 ? "RESULT=PASS" : "RESULT=FAIL " + fail);
+{
+  const snapshots = Array.from({ length: 5 }, (_, i) => ({
+    type: 'custom', customType: 'goal-state', id: 's' + i,
+    parentId: i ? 's' + (i - 1) : null, data: { count: i },
+  }));
+  const entries = [...snapshots, { type: 'compaction', id: 'c', parentId: 's4', firstKeptEntryId: 's0', summary: 'test' }];
+  const lines = entries.map(e => JSON.stringify(e));
+  const stale = findAnomalies(entries, { keepTurns: 0 }).filter(a => a.kind === KIND.STALE_CUSTOM);
+  ok('扫描保留压缩起点和最近三条，只列出中间旧快照', stale.length === 1 && stale[0].entry === 1);
+  const chosen = [0, 1].map(entry => ({ entry, block: null, kind: KIND.STALE_CUSTOM }));
+  const result = lib.applyRemoval(lines, entries, chosen);
+  const kept = result.lines.map(line => JSON.parse(line));
+  ok('强制选中起点也不能删，普通快照仍可接链', result.removed === 1 && kept[0].id === 's0'
+    && kept[1].parentId === 's0' && measure(result.lines).compactionOrphan === 0);
+}
+{
+  const user = (id, parentId) => ({ type: 'message', id, parentId, message: { role: 'user', content: [{ type: 'text', text: id.repeat(2500) }] } });
+  const prefix = [user('a', null), user('b', 'a')];
+  const tail = [user('d', 'b'), { type: 'compaction', id: 'z', parentId: 'd', firstKeptEntryId: 'b' }];
+  const lines = prefix.map(e => JSON.stringify(e));
+  const all = [...prefix, ...tail];
+  const chosen = findAnomalies(all, { keepTurns: 1, minBytes: 2048 });
+  const folded = applyFold(lines, prefix, chosen, { ...DEFAULTS, keepTurns: 1, minBytes: 2048 });
+  const result = applyChosen(folded.lines, lib.parseEntries(folded.lines), chosen, tail);
+  const after = measure([...result.lines, ...tail.map(e => JSON.stringify(e))]);
+  ok('折叠正文不合并旧提问，跳过段与压缩仍能找到起点', folded.folded > 0 && result.usersMerged === 0
+    && after.idSet.has('b') && after.compactionOrphan === 0 && after.unreachable === 0);
+  const empty = { type: 'message', id: 'x', parentId: 'a', message: { role: 'assistant', content: [] } };
+  const chain = [user('a', null), empty, user('b', 'x')];
+  const selected = [{ kind: KIND.ZERO_TOKEN, entry: 1, block: null }];
+  const merged = applyChosen(chain.map(e => JSON.stringify(e)), chain, selected);
+  ok('移除空回复产生的新相邻提问仍合并', merged.usersMerged === 1 && merged.lines.length === 1
+    && JSON.parse(merged.lines[0]).message.content.length === 2);
+}
+{
+  const users = ['a', 'b'].map((id, i) => ({ type: 'message', id, parentId: i ? 's0' : null,
+    message: { role: 'user', content: [{ type: 'text', text: id }] } }));
+  const snapshots = Array.from({length: 4}, (_, i) => ({ type: 'custom', customType: 'goal-state',
+    id: 's' + i, parentId: i === 0 ? 'a' : i === 1 ? 'c' : 's' + (i - 1) }));
+  const entries = [users[0], snapshots[0], users[1], {type: 'compaction', id: 'c', parentId: 'b', firstKeptEntryId: 'b'}, ...snapshots.slice(1)];
+  const chosen = [{entry: 1, block: null, kind: KIND.STALE_CUSTOM}];
+  const rm = applyChosen(entries.map(e => JSON.stringify(e)), entries, chosen);
+  ok('压缩起点之前的连接点在扫描和强制执行中均保留', rm.removed === 0 && rm.usersMerged === 0
+    && !findAnomalies(entries, {keepTurns: 0}).some(a => a.entry === 1 && a.kind === KIND.STALE_CUSTOM));
+}
+console.log(fail === 0 ? 'RESULT=PASS' : 'RESULT=FAIL ' + fail);
 process.exit(fail === 0 ? 0 : 1);

@@ -25,7 +25,7 @@ export const KINDS = {
 	"image-overflow":      { label: "图片超限", action: "fold",   tone: "fold", why: "链上图片超过单次请求上限：每轮请求都会 400，折成占位才发得出去" },
 	"dup-image":           { label: "重复图",   action: "fold",   tone: "fold", why: "同一张图在这一会话里重复出现" },
 "stale-image":        { label: "移除旧图",     action: "image",  tone: "rem", why: "老轮次的图片：摘掉它才腾得出上游的图片张数配额（上限 20 张）" },
-"stale-custom":       { label: "旧状态",   action: "remove", tone: "rem", why: "老的状态快照（goal-state / codemode-store）：只保留最后 3 条，其余是纯累积" },
+	"stale-custom": { label: "旧状态", action: "remove", tone: "rem", why: "保留每类最近 3 条快照、恢复起点和受保护消息需要的连接点" },
 	"big-text":            { label: "长正文",   action: "fold",   tone: "fold", why: "老轮次的长正文" },
 	"big-thinking":        { label: "长思考",   action: "fold",   tone: "fold", why: "老轮次的长思考" },
 	"big-toolcall":        { label: "长参数",   action: "fold",   tone: "fold", why: "老轮次的超长工具参数" },

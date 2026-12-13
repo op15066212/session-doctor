@@ -355,8 +355,8 @@ export function createDoctorServer() {
 			// 判定只能有一处（Ax5）。这里复用的是同一个 findAnomalies。
 			const entriesIn = Array.isArray(body.entries) ? body.entries : [];
 			const aggKinds = new Set(entriesIn.filter((a) => a.aggregate).map((a) => a.kind));
-			const strict = findAnomalies(sourceEntries, { keepTurns: 0 });
-			const loose = findAnomalies(sourceEntries, { minBytes: 2048, keepTurns: 0 });
+			const strict = findAnomalies(entries, { keepTurns });
+			const loose = findAnomalies(entries, { minBytes: 2048, keepTurns });
 			const expanded = strict.filter(a => aggKinds.has(a.kind));
 			const seen = new Set();
 			const currentAnomalies = [];
@@ -406,8 +406,8 @@ json(200, { ok: true, folded: 0, removed: 0, partial: false, note: "这一类已
 			// 折叠改过内容，重新解析一遍给删除那一步用（行数与顺序都没变，下标仍然对齐）。
 			const foldedEntries = parseEntries(fold.lines);
 			// 按勾选执行，**不重新判断异常**：界面里人勾了 3 条却删了 50 条是不可接受的。
-			// 只有两件结构必需的事会连带发生：级联删死引用、合并相邻 user（都会如实报数）。
-			const rm = applyChosen(fold.lines, foldedEntries, chosen);
+			// 保护段可以引用旧条目。与扫描共用边界，只合并由删除产生的新相邻提问。
+			const rm = applyChosen(fold.lines, foldedEntries, chosen, entries.slice(scanEnd));
 			const afterFold = [...rm.lines, ...skippedLines];
 			const after = measure(rm.lines);
 			const expected = {
