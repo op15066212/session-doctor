@@ -34,15 +34,19 @@ try {
       const scan = await fetch(url + 'scan?keepTurns=' + keepTurns);
       const info = (await scan.json()).find(f => f.path === file);
       const picks = info.anomalies.filter(a => a.kind === 'whitespace-only');
-      assert.equal(picks.length, 1);
+      assert.equal(picks.length, scenario === 'safe' ? 1 : 0);
+      // 先按全范围扫描，模拟用户改动保护轮数前保存的旧选择。
+      const full = await (await fetch(url + 'scan?keepTurns=0')).json();
+      const old = full.find(f => f.path === file).anomalies.filter(a => a.kind === 'whitespace-only');
+      assert.equal(old.length, 1);
       const res = await fetch(url + 'apply', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: file, keepTurns, entries: picks }) });
+        body: JSON.stringify({ path: file, keepTurns, entries: scenario === 'safe' ? picks : old }) });
       const result = await res.json();
       const after = readFileSync(file, 'utf8');
       if (scenario !== 'safe') {
-        assert.ok(result.checks.some(([name, pass]) => !pass && name.includes(referenced ? 'parentId' : '相邻 user')));
         assert.equal(result.ok, false, JSON.stringify(result));
-        assert.match(result.reason, /整份会话校验失败/);
+        assert.equal(result.stale, true);
+        assert.match(result.reason, /重新扫描/);
         assert.equal(after, original);
       } else {
         assert.equal(result.ok, true, JSON.stringify(result));

@@ -43,17 +43,14 @@ try {
 const { findAnomalies, KIND, DOT_PNG } = M;
 if (typeof findAnomalies !== "function" || !KIND) { console.error("判定源缺 findAnomalies / KIND（rc=2）"); process.exit(2); }
 
-// keepTurns 默认 30：可折叠区是「最近 30 轮之外」。
-// 样本只有几条消息，所以显式 keepTurns=1 把可折叠区推到第一条之后 ——
-// 这不是放宽，是让 4 条消息的样本落在结构上等同「30 轮之前」的位置。
+// 短样本用一轮保护；识别孤立消息时另测无保护范围和跨边界引用。
 const OLD = { keepTurns: 1 };
 
 const user = (id, parentId, text) => ({ type: "message", id, parentId, message: { role: "user", content: text } });
 const asst = (id, parentId, content) => ({ type: "message", id, parentId, message: { role: "assistant", api: "openai-completions", provider: "test", model: "qwen", content } });
 
 function kindsOf(entries, opts) {
-  // 2026-12-11：默认 keepTurns 改为 3 个大轮后，样本（只有几条消息）会整体落进保护区。
-  // 样本的每条都在「结构上等同老轮次」的位置，所以这里显式 keepTurns: 1；显式传 opts 的样本仍然优先。
+  // 未指定范围的小样本全部参与判定。
   return findAnomalies(entries, { keepTurns: 0, ...opts }).map((a) => a.kind);
 }
 
@@ -145,27 +142,27 @@ const CASES = [
   },
   {
     name: "thinking-only：只有思考、无正文、无可合并兄弟",
-    // 判定在 i < cut 块内：显式 keepTurns=1 把可折叠区推到第一条之后。
+    // 无保护时是可删除碎片。
     entries: [user("u1", null, "hi"), asst("a1", "u1", [{ type: "thinking", thinking: "想了想" }]), user("u2", "a1", "继续")],
-    opts: OLD,
+    opts: { keepTurns: 0 },
     expect: KIND.THINKING_ONLY
   },
   {
     name: "thinking-only 反例：有正文同条 → 不许报（不是碎片，是正常回答）",
     entries: [user("u1", null, "hi"), asst("a1", "u1", [{ type: "thinking", thinking: "想了想" }, { type: "text", text: "答案" }]), user("u2", "a1", "继续")],
-    opts: OLD,
+    opts: { keepTurns: 0 },
     forbid: KIND.THINKING_ONLY
   },
   {
     name: "whitespace-only：全部文本块都是空白",
     entries: [user("u1", null, "hi"), asst("a1", "u1", [{ type: "text", text: "   " }]), user("u2", "a1", "继续")],
-    opts: OLD,
+    opts: { keepTurns: 0 },
     expect: KIND.WS_ONLY
   },
   {
     name: "whitespace-only 反例：文本非空白 → 不许报",
     entries: [user("u1", null, "hi"), asst("a1", "u1", [{ type: "text", text: "有字" }]), user("u2", "a1", "继续")],
-    opts: OLD,
+    opts: { keepTurns: 0 },
     forbid: KIND.WS_ONLY
   },
   {

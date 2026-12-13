@@ -350,6 +350,15 @@ function referencedIds(tail) {
 function deletionProtection(entries, tail) {
   const frozen = referencedIds(tail);
   const preserve = mergeProtection(entries, tail);
+  // 删除范围末尾的间隔条目，也可能让保护段的首条提问直接紧挨它的父提问。
+  const first = tail[0];
+  if (first?.message?.role === 'user' && typeof first.parentId === 'string') {
+    const parent = entries.findLastIndex(e => e?.id === first.parentId);
+    if (parent >= 0 && entries[parent].message?.role === 'user' && parent + 1 < entries.length) {
+      const separator = entries.at(-1)?.id;
+      if (typeof separator === 'string') frozen.add(separator);
+    }
+  }
   for (const e of entries) {
     if (e?.message?.role === 'user' && preserve.has(e.id) && typeof e.parentId === 'string') {
       frozen.add(e.parentId);
@@ -381,12 +390,12 @@ export function judgeEntries(entries, o, idx) {
   const { ids, entryById, lastEditIdx, lastSystem, deadCalls, assistantsByParent, imageFirstAt, compactionProtectedIds, compactionAnchors, cut } = idx;
   const out = [];
   const stateTypes = new Set(['goal-state', 'codemode-store', 'codemode-usage', 'pi-deck-goal-mode']);
-  const seen = new Map();
+  const snapshotCounts = new Map();
   for (let i = entries.length - 1; i >= 0; i -= 1) {
     const e = entries[i];
     if (e?.type !== 'custom' || !stateTypes.has(e.customType)) continue;
-    const count = (seen.get(e.customType) ?? 0) + 1;
-    seen.set(e.customType, count);
+    const count = (snapshotCounts.get(e.customType) ?? 0) + 1;
+    snapshotCounts.set(e.customType, count);
     if (count <= 3 || compactionAnchors.has(e.id)) continue;
     out.push({ entry: i, block: null, kind: KIND.STALE_CUSTOM, bytes: bytesOf(JSON.stringify(e)),
       why: '旧状态快照（' + e.customType + ' 保留最近 3 条和压缩恢复起点）', preview: e.customType });
