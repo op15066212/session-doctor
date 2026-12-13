@@ -1,25 +1,7 @@
-# 文档写作范围
+# 文档维护范围
 
-本仓的 Markdown 分两类：自有文档按本项目的写作规范，第三方原文原样保留。
+[首页](README.md)只介绍实际行为、风险和恢复办法。桌面启动、安装包构建、验证方法分别由对应页面维护，不在多个地方重复整套步骤。
 
-## 自有的按规范写
-
-README、桌面版说明、工具说明这类自有文档，都要让第一次读的人看懂：先给结论，再给该做什么。
-
-怎么验：跑下面这条，期望 6/6 通过。
-
-```bash
-node ~/.config/magpie/library/skills/plain-chinese/verify.js <文件> --doc-terms
-```
-
-## 第三方原文一个字不改
-
-`bin/session-doctor/vendor/` 下是第三方许可与声明，改了会让许可失真。
-
-- `bin/session-doctor/vendor/NOTICE.md` 里有 `MIT`、`CDN`、`ESM`、`JSX` 这些缩写，那是原文的一部分。
-- 原文里的措辞即使不像我们的白话，也不重写。
-- 需要解释时，在本文件里说明，不改原文。
-
-## 边界
-
-这里只声明范围，不代替人工阅读；范围变了要同步改这一节。
+- 改使用参数时核对[服务入口](bin/session-doctor.mjs)及[桌面启动器](tools/session-doctor-desktop/launch.mjs)，避免把只在一种入口生效的设置写成全局设置。
+- 改规则时同步[实现说明](docs/reuse-decisions.md)和[验证清单](dtt/inject-audit.md)。从仓库根目录运行 `node bin/check-doc-paths.mjs` 检查首页引用。这个检查不覆盖所有链接，也不验证文字是否符合运行行为。
+- [第三方声明](bin/session-doctor/vendor/NOTICE.md)保留原文。不要为了缩短文档而删减许可或替换作者信息。
