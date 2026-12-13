@@ -123,5 +123,20 @@ ok("事故样本：漏传 thinkRemoved 时判据会红", caught === 1, "红 " + 
   ok('压缩起点之前的连接点在扫描和强制执行中均保留', rm.removed === 0 && rm.usersMerged === 0
     && !findAnomalies(entries, {keepTurns: 0}).some(a => a.entry === 1 && a.kind === KIND.STALE_CUSTOM));
 }
+{
+  const summary = (id, parentId) => ({ type: 'compaction', id, parentId, firstKeptEntryId: id, summary: '正文'.repeat(8000) });
+  const old = summary('old', null), newer = summary('new', 'old');
+  const side = { type: 'message', id: 'b', parentId: 'old', message: { role: 'user', content: 'side' } };
+  const selected = [{ entry: 0, kind: KIND.BIG_TEXT, block: -1 }];
+  for (const entries of [[old], [old, newer], [old, newer, side], [old, newer, side, summary('b2', 'b')]]) {
+    const expected = Number(entries.length % 2 === 0);
+    const hits = findAnomalies(entries, {keepTurns: 0}).filter(a => a.block === -1);
+    const lines = entries.map(e => JSON.stringify(e));
+    const result = applyFold(lines, entries, selected);
+    ok('各分支最新摘要保留，扫描和强选一致 ' + entries.length, hits.length === expected && result.folded === expected
+      && result.bytes === Buffer.byteLength(lines[0]) - Buffer.byteLength(result.lines[0]));
+  }
+  ok('保护段内另有分支时保留起点', !findAnomalies([old,newer,side], {keepTurns:1}).some(a=>a.block===-1));
+}
 console.log(fail === 0 ? 'RESULT=PASS' : 'RESULT=FAIL ' + fail);
 process.exit(fail === 0 ? 0 : 1);

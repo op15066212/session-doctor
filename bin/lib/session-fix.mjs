@@ -367,13 +367,40 @@ function deletionProtection(entries, tail) {
   }
   return frozen;
 }
+
+// 每条子路径都遇到新摘要才可折叠。跳过段不作为替代依据，损坏的顺序从严处理。
+export function supersededSummaries(entries) {
+  const known = new Set();
+  const covered = new Map();
+  const safe = new Set();
+  for (const e of entries) {
+    if (!e || typeof e.id !== 'string' || known.has(e.id)) return safe;
+    if (e.parentId != null && !known.has(e.parentId)) return safe;
+    known.add(e.id);
+  }
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i];
+    const summary = e.type === 'compaction' && typeof e.summary === 'string' && !!e.summary.trim()
+      && !e.summary.includes(FOLD_MARK) && typeof e.firstKeptEntryId === 'string' && known.has(e.firstKeptEntryId);
+    const below = covered.get(e.id) === true;
+    if (summary && below) safe.add(e.id);
+    if (e.parentId != null) covered.set(e.parentId, covered.get(e.parentId) !== false && (summary || below));
+    known.delete(e.id);
+  }
+  return safe;
+}
 export function findAnomalies(entries, opts = {}) {
   const o = { ...DEFAULTS, ...opts };
   const end = cutoffIndex(entries, o.keepTurns);
   const scoped = entries.slice(0, end);
   const frozen = deletionProtection(scoped, entries.slice(end));
   const candidates = judgeEntries(scoped, o, buildIndexes(scoped, { ...o, keepTurns: 0 }));
-  return candidates.filter(a => !REMOVABLE.includes(a.kind) || !frozen.has(scoped[a.entry]?.id));
+  const allBranches = end < entries.length && candidates.some(a => a.block === -1) ? supersededSummaries(entries) : null;
+  return candidates.filter(a => {
+    const id = scoped[a.entry]?.id;
+    if (a.block === -1 && allBranches && !allBranches.has(id)) return false;
+    return !REMOVABLE.includes(a.kind) || !frozen.has(id);
+  });
 }
 
 /**
@@ -387,6 +414,7 @@ export function findAnomalies(entries, opts = {}) {
  * 若某个样本从绿变红，说明这两段之间还有没搬干净的共享状态。
  */
 export function judgeEntries(entries, o, idx) {
+  const superseded = supersededSummaries(entries);
   const { ids, entryById, lastEditIdx, lastSystem, deadCalls, assistantsByParent, imageFirstAt, compactionProtectedIds, compactionAnchors, cut } = idx;
   const out = [];
   const stateTypes = new Set(['goal-state', 'codemode-store', 'codemode-usage', 'pi-deck-goal-mode']);
@@ -401,16 +429,12 @@ export function judgeEntries(entries, o, idx) {
       why: '旧状态快照（' + e.customType + ' 保留最近 3 条和压缩恢复起点）', preview: e.customType });
   }
   for (let i = 0; i < entries.length; i += 1) {
-		// 2026-12-11 分析真实会话：compaction 占 94MB 里的 23.23MB（25%）。
-		// 每次压缩存一份完整摘要，旧的会被更新的取代；老轮次的摘要折成头尾即可。
-		const ce = entries[i];
-		if (ce && ce.type === "compaction" && typeof ce.summary === "string") {
-			const sb = bytesOf(ce.summary);
-			if (sb > o.minBytes && ce.summary.indexOf(FOLD_MARK) < 0) {
-				const summary = foldText(ce.summary, o, "正文");
-				if (summary) out.push({ entry: i, block: -1, kind: KIND.BIG_TEXT, bytes: summary.saved, why: "老轮次的压缩摘要（被后续摘要取代，只留头尾）", preview: "compaction" });
-			}
-		}
+    const ce = entries[i];
+    if (ce?.type === 'compaction' && superseded.has(ce.id) && bytesOf(ce.summary) > o.minBytes && !ce.summary.includes(FOLD_MARK)) {
+      const summary = foldText(ce.summary, o, '正文');
+      if (summary) out.push({entry: i, block: -1, kind: KIND.BIG_TEXT, bytes: summary.saved,
+        why: '所有后续分支都有更新的压缩摘要，只折叠这份旧摘要', preview: 'compaction'});
+    }
     const e = entries[i];
     if (!e) {
       out.push({ entry: i, block: null, kind: KIND.BAD_LINE, bytes: bytesOf(""), why: "这一行不是合法 JSON，读不出条目" });
@@ -1366,17 +1390,22 @@ export function applyFold(lines, entries, chosen, opts = {}) {
     if (!byKey.has(k)) byKey.set(k, a);
   }
   if (!byKey.size) return { lines, folded: 0, bytes: 0 };
+  const superseded = supersededSummaries(entries);
   const out = [];
   let folded = 0;
   let bytes = 0;
   for (let i = 0; i < entries.length; i += 1) {
     const e = entries[i];
-		// 顶层字段折叠（compaction.summary）：block = -1。必须放在 applyFold 里，不能放 applyStripBlocks。
-		const topA = byKey.get(i + ":-1");
-		if (topA && e && typeof e.summary === "string") {
-			const nextTop = foldText(e.summary, o, "正文")?.next;
-			if (nextTop) { e.summary = nextTop; folded += 1; out.push(JSON.stringify(e)); continue; }
-		}
+    if (byKey.has(i + ':-1') && superseded.has(e?.id)) {
+      const next = foldText(e.summary, o, '正文')?.next;
+      if (next) {
+        const line = JSON.stringify({ ...e, summary: next });
+        bytes += bytesOf(lines[i]) - bytesOf(line);
+        folded += 1;
+        out.push(line);
+        continue;
+      }
+    }
     const content = e?.message?.content;
     if (!e || !Array.isArray(content)) { out.push(lines[i]); continue; }
     let changed = false;
@@ -1387,7 +1416,6 @@ export function applyFold(lines, entries, chosen, opts = {}) {
       // 超上限的图片与重复图走同一条路：把 data 换成 1x1 占位并记 foldedFrom。
       // 块类型仍是 image，所以结构不变；模型下一轮看到的是「一张极小图」，不再是几百 KB。
       if (a.kind === KIND.DUP_IMAGE || a.kind === KIND.IMAGE_OVERFLOW) {
-        bytes += bytesOf(b.data);
         content[k] = { ...b, data: DOT_PNG, mimeType: "image/png", foldedFrom: b.data.length };
         changed = true; folded += 1; continue;
       }
@@ -1413,7 +1441,9 @@ export function applyFold(lines, entries, chosen, opts = {}) {
         if (touched) { content[k] = { ...b, arguments: args, foldedFrom: 1 }; changed = true; folded += 1; }
       }
     }
-    out.push(changed ? JSON.stringify(e) : lines[i]);
+    const line = changed ? JSON.stringify(e) : lines[i];
+    if (changed) bytes += bytesOf(lines[i]) - bytesOf(line);
+    out.push(line);
   }
   return { lines: out, folded, bytes };
 }

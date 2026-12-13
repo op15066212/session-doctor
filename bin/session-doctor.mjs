@@ -35,7 +35,7 @@ import { exec, spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
 import { answerSet } from './lib/three-layer.mjs';
-import { readSession, parseEntries, cutoffIndex, findAnomalies, applyChosen, applyFold, FOLDABLE, STRIPPABLE, measure, verify, writeWithBackup, CLEANABLE, DEFAULTS, applyRelink, applyClean, pruneBackups, sessionFileRevision, assertSessionRevision } from "./lib/session-fix.mjs";
+import { supersededSummaries, readSession, parseEntries, cutoffIndex, findAnomalies, applyChosen, applyFold, FOLDABLE, STRIPPABLE, measure, verify, writeWithBackup, CLEANABLE, DEFAULTS, applyRelink, applyClean, pruneBackups, sessionFileRevision, assertSessionRevision } from "./lib/session-fix.mjs";
 
 const args = process.argv.slice(2);
 const pickArg = (name, dflt) => {
@@ -445,6 +445,13 @@ json(200, { ok: true, folded: 0, removed: 0, partial: false, note: "这一类已
 			if (curLines.length < lines.length || lines.some((line, i) => line !== curLines[i])) {
 				json(200, { ok: false, stale: true, reason: "修复期间历史已变化，未写盘，请重新扫描" });
 				return;
+			}
+			if (curLines.length > lines.length && chosen.some(a => a.block === -1)) {
+				const safe = supersededSummaries(parseEntries(curLines));
+				if (chosen.some(a => a.block === -1 && !safe.has(entries[a.entry]?.id))) {
+					json(200, { ok: false, stale: true, reason: '会话新增分支仍需原摘要，未写入，请重新扫描' });
+					return;
+				}
 			}
 			const outLines = afterFold.concat(curLines.slice(lines.length));
 			// 保护段及并发追加段不参与变换，但仍可能引用本次删除的条目。
