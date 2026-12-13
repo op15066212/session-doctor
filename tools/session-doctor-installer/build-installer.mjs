@@ -58,11 +58,22 @@ for (const file of ["session-fix.mjs", "signature-policy.mjs"]) {
 console.log("Installer: " + installer + " (" + fs.statSync(installer).size + " bytes)");
 if (process.argv.includes("--copy-to-desktop")) {
   const desktop = path.join(os.homedir(), "Desktop/会话医生-安装.exe");
+  const backupDir = path.join(os.homedir(), ".pi/agent/backups/session-doctor-installers");
+  fs.mkdirSync(backupDir, { recursive: true });
+  if (fs.lstatSync(backupDir).isSymbolicLink()) throw new Error("Refusing linked backup directory");
+  const backups = fs.readdirSync(backupDir, { withFileTypes: true })
+    .filter(entry => entry.isFile() && /^\d{13}-setup\.exe$/.test(entry.name))
+    .map(entry => entry.name).sort();
   if (fs.existsSync(desktop)) {
-    const backupDir = path.join(os.homedir(), ".pi/agent/backups/session-doctor-installers");
-    fs.mkdirSync(backupDir, { recursive: true });
-    fs.copyFileSync(desktop, path.join(backupDir, Date.now() + "-setup.exe"));
+    const name = Date.now() + "-setup.exe";
+    fs.copyFileSync(desktop, path.join(backupDir, name), fs.constants.COPYFILE_EXCL);
+    backups.push(name);
   }
   fs.copyFileSync(installer, desktop);
+  if (fs.statSync(desktop).size !== fs.statSync(installer).size) throw new Error("Desktop copy size mismatch");
+  for (const old of backups.slice(0, -2)) {
+    const file = path.join(backupDir, old);
+    if (fs.lstatSync(file).isFile()) fs.rmSync(file);
+  }
   console.log("Installer: " + desktop + " (" + fs.statSync(desktop).size + " bytes)");
 }

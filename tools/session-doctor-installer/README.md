@@ -20,7 +20,7 @@ npm run build
 
 ## 产物与退路
 
-- 覆盖前把桌面旧包存进 `~/.pi/agent/backups/session-doctor-installers/`。
+- 覆盖前把桌面旧包存进 `~/.pi/agent/backups/session-doctor-installers/`。 复制成功且大小一致后，只保留最近两份自动备份。其他命名的文件和子目录不清理。
 - 若需回退，核对旧安装包版本并另存当前会话和备份，再运行旧安装程序。安装包备份和会话内容备份是两件事。
 
 ## 验证对象
