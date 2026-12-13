@@ -95,15 +95,17 @@ export const DEFAULTS = {
 /** 1×1 透明 PNG（95 字节）。占位图，pi 照常渲染。 */
 export const DOT_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
+/** 保持条目下标不变，坏行留空；每次变换都从最新内容读取。 */
+export function parseEntries(lines) {
+  return lines.map(line => { try { return JSON.parse(line); } catch { return null; } });
+}
+
 /** 读一个会话文件：原样保留每行字符串（未改动的行写回时逐字节不变）。 */
 export async function readSession(file) {
   const lines = [];
   const rl = readline.createInterface({ input: createReadStream(file, "utf8"), crlfDelay: Infinity });
   for await (const line of rl) if (line.trim()) lines.push(line);
-  const entries = lines.map((line) => {
-    try { return JSON.parse(line); } catch { return null; }
-  });
-  return { lines, entries };
+  return { lines, entries: parseEntries(lines) };
 }
 
 const fp = (value) => createHash("md5").update(JSON.stringify(value)).digest("hex");
@@ -908,7 +910,7 @@ export function applyStripBlocks(lines, entries, chosen) {
 export function applyClean(lines, entries, chosen) {
   const picked = chosen.filter(a => CLEANABLE.includes(a.kind));
   const want = new Set(picked.map(a => entries[a.entry]?.id).filter(id => typeof id === "string"));
-  const parsed = lines.map(line => { try { return JSON.parse(line); } catch { return null; } });
+  const parsed = parseEntries(lines);
   const targets = new Map(parsed.filter(e => e?.type === "message" && e.message?.role === "assistant").map(e => [e.id, e]));
   const allowed = new Set([...want].filter(id => canCleanSignature(targets.get(id)?.message)));
   const changedIds = new Set();
@@ -1246,7 +1248,6 @@ export function pruneAll(lines, entries, opts = {}, maxRounds = 5) {
   let orphansDropped = 0;
   let mergedLastRound = false;
   let rounds = 0;
-  const parse = (ls) => ls.map((l) => { try { return JSON.parse(l); } catch { return null; } });
   for (; rounds < maxRounds; rounds += 1) {
     const anomalies = findAnomalies(curEntries, opts);
     const chosen = anomalies.filter((a) => REMOVABLE.includes(a.kind));
@@ -1265,7 +1266,7 @@ export function pruneAll(lines, entries, opts = {}, maxRounds = 5) {
       cur = s.lines;
       stripped += s.stripped;
       asstRemoved += s.emptied;
-      curEntries = parse(cur);
+      curEntries = parseEntries(cur);
     }
     if (chosen.length) {
       const r = applyRemoval(cur, curEntries, chosen);
@@ -1276,7 +1277,7 @@ export function pruneAll(lines, entries, opts = {}, maxRounds = 5) {
       editsRevoked += r.editsRevoked || 0;
       thinkRemoved += r.thinkRemoved || 0;
       orphansDropped += r.orphansDropped || 0;
-      curEntries = parse(cur);
+      curEntries = parseEntries(cur);
     }
     // 合并相邻 user **每轮都做**，不只在删过条目时：上一轮的合并可能让链上又出现新的相邻对
     // （合并把 A 接上 B 之后，B 与它新的 parent 也可能都是 user）。实测有文件需要第二轮才合并干净。
@@ -1286,7 +1287,7 @@ export function pruneAll(lines, entries, opts = {}, maxRounds = 5) {
         cur = m.lines;
         usersMerged += m.merged;
         mergedLastRound = true;
-        curEntries = parse(cur);
+        curEntries = parseEntries(cur);
       }
     }
   }
@@ -1302,7 +1303,6 @@ export function pruneAll(lines, entries, opts = {}, maxRounds = 5) {
  * 合并相邻 user（API 要求交替）。两件都会如实报数。
  */
 export function applyChosen(lines, entries, chosen) {
-  const parse = (ls) => ls.map((l) => { try { return JSON.parse(l); } catch { return null; } });
   let cur = lines;
   let ce = entries;
   let stripped = 0;
@@ -1321,7 +1321,7 @@ export function applyChosen(lines, entries, chosen) {
     cur = s.lines;
     stripped += s.stripped;
     asstRemoved += s.emptied;
-    ce = parse(cur);
+    ce = parseEntries(cur);
   }
   const removable = chosen.filter((a) => a.block === null);
   if (removable.length) {
@@ -1334,7 +1334,7 @@ export function applyChosen(lines, entries, chosen) {
     thinkRemoved += r.thinkRemoved || 0;
       orphansDropped += r.orphansDropped || 0;
     editsRevoked += r.editsRevoked || 0;
-    ce = parse(cur);
+    ce = parseEntries(cur);
   }
   // 合并要迭代：连续三条 user 需要两轮（第一轮并 A+B，C 的 parent 指向 B，重连后第二轮才认得出）。
   for (let round = 0; round < 5; round += 1) {
@@ -1342,7 +1342,7 @@ export function applyChosen(lines, entries, chosen) {
     if (!m.merged) break;
     cur = m.lines;
     usersMerged += m.merged;
-    ce = parse(cur);
+    ce = parseEntries(cur);
   }
   // editsRevoked 必须透传：/api/apply 要把它交给 verify，否则「有意撤销」被当成「损坏」，
   // 整批 context_edit 清理都会被拒（2026-11-26 e2e 实测：报「有意撤销 0 条」而实际撤了几千条）。

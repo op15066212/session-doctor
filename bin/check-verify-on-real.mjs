@@ -33,9 +33,9 @@ for (const file of files) {
   const rl = applyRelink(lines, entries, chosen);
   const cl = applyClean(rl.lines, entries, chosen);
   // 和实际服务保持一致：折叠只能读取清签名后的新内容。
-  const cleanedEntries = cl.lines.map(line => { try { return JSON.parse(line); } catch { return null; } });
+  const cleanedEntries = lib.parseEntries(cl.lines);
   const fold = applyFold(cl.lines, cleanedEntries, chosen, { ...DEFAULTS, keepTurns: 0 });
-  const fe = fold.lines.map((l) => { try { return JSON.parse(l); } catch { return null; } });
+  const fe = lib.parseEntries(fold.lines);
   const rm = applyChosen(fold.lines, fe, chosen);
   const after = measure(rm.lines);
   const v = verify(before, after, { relinked: rl.relinked, compactionRelinkIds: rl.compactionRelinkIds, cleaned: cl.cleaned, cleanIds, usersMerged: rm.usersMerged, asstRemoved: rm.asstRemoved, editsRevoked: rm.editsRevoked, thinkRemoved: rm.thinkRemoved, orphansDropped: rm.orphansDropped });
@@ -69,8 +69,8 @@ const fBefore = measure(fLines);
 const fChosen = fRaw.map((x) => ({ entry: x.entry, block: x.block, kind: x.kind }));
 const fRl = applyRelink(fLines, fixture, fChosen);
 const fCl = applyClean(fRl.lines, fixture, fChosen);
-const fFold = applyFold(fCl.lines, fixture, fChosen, DEFAULTS);
-const fFe = fFold.lines.map((l) => { try { return JSON.parse(l); } catch { return null; } });
+const fFold = applyFold(fCl.lines, lib.parseEntries(fCl.lines), fChosen, DEFAULTS);
+const fFe = lib.parseEntries(fFold.lines);
 const fRm = applyChosen(fFold.lines, fFe, fChosen);
 const fAfter = measure(fRm.lines);
 // 漏传 thinkRemoved：回到旧口径，这条必须红。

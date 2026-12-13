@@ -35,7 +35,7 @@ import { exec, spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
 import { answerSet } from './lib/three-layer.mjs';
-import { readSession, cutoffIndex, findAnomalies, applyChosen, applyFold, FOLDABLE, STRIPPABLE, measure, verify, writeWithBackup, CLEANABLE, DEFAULTS, applyRelink, applyClean, pruneBackups, sessionFileRevision, assertSessionRevision } from "./lib/session-fix.mjs";
+import { readSession, parseEntries, cutoffIndex, findAnomalies, applyChosen, applyFold, FOLDABLE, STRIPPABLE, measure, verify, writeWithBackup, CLEANABLE, DEFAULTS, applyRelink, applyClean, pruneBackups, sessionFileRevision, assertSessionRevision } from "./lib/session-fix.mjs";
 
 const args = process.argv.slice(2);
 const pickArg = (name, dflt) => {
@@ -402,9 +402,9 @@ json(200, { ok: true, folded: 0, removed: 0, partial: false, note: "这一类已
 				const cleanCheck = verify(measure(rl.lines), measure(cl.lines), { usersMerged: 0, asstRemoved: 0, editsRevoked: 0, thinkRemoved: 0, signatureOnly: true, cleanIds, cleaned: cl.cleaned });
 				if (!cleanCheck.ok) { json(200, { ok: false, reason: "清签名改变了其他内容，已拒绝写盘", checks: cleanCheck.checks }); return; }
 			}
-			const fold = applyFold(cl.lines, cl.lines.map(l => { try { return JSON.parse(l); } catch { return null; } }), chosen, foldOpts);
+			const fold = applyFold(cl.lines, parseEntries(cl.lines), chosen, foldOpts);
 			// 折叠改过内容，重新解析一遍给删除那一步用（行数与顺序都没变，下标仍然对齐）。
-			const foldedEntries = fold.lines.map((l) => { try { return JSON.parse(l); } catch { return null; } });
+			const foldedEntries = parseEntries(fold.lines);
 			// 按勾选执行，**不重新判断异常**：界面里人勾了 3 条却删了 50 条是不可接受的。
 			// 只有两件结构必需的事会连带发生：级联删死引用、合并相邻 user（都会如实报数）。
 			const rm = applyChosen(fold.lines, foldedEntries, chosen);
