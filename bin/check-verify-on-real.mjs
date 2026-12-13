@@ -28,15 +28,17 @@ for (const file of files) {
   const raw = findAnomalies(entries, { keepTurns: 0 });
   if (!raw.length) continue;
   const before = measure(lines);
-  const chosen = raw.map((a) => ({ entry: a.entry, block: a.block, kind: a.kind }));
+  const chosen = raw;
   const cleanIds = raw.filter((a) => a.kind === KIND.THINKING_SIGNATURE).map((a) => entries[a.entry]?.id).filter((x) => typeof x === "string");
   const rl = applyRelink(lines, entries, chosen);
   const cl = applyClean(rl.lines, entries, chosen);
-  const fold = applyFold(cl.lines, entries, chosen, DEFAULTS);
+  // 和实际服务保持一致：折叠只能读取清签名后的新内容。
+  const cleanedEntries = cl.lines.map(line => { try { return JSON.parse(line); } catch { return null; } });
+  const fold = applyFold(cl.lines, cleanedEntries, chosen, { ...DEFAULTS, keepTurns: 0 });
   const fe = fold.lines.map((l) => { try { return JSON.parse(l); } catch { return null; } });
   const rm = applyChosen(fold.lines, fe, chosen);
   const after = measure(rm.lines);
-  const v = verify(before, after, { relinked: rl.relinked, cleaned: cl.cleaned, cleanIds, usersMerged: rm.usersMerged, asstRemoved: rm.asstRemoved, editsRevoked: rm.editsRevoked, thinkRemoved: rm.thinkRemoved, orphansDropped: rm.orphansDropped });
+  const v = verify(before, after, { relinked: rl.relinked, compactionRelinkIds: rl.compactionRelinkIds, cleaned: cl.cleaned, cleanIds, usersMerged: rm.usersMerged, asstRemoved: rm.asstRemoved, editsRevoked: rm.editsRevoked, thinkRemoved: rm.thinkRemoved, orphansDropped: rm.orphansDropped });
   const bad = (v.checks || []).filter((c) => !c[1]);
   ran += 1;
   if (bad.length) { red += 1; console.log("     " + path.basename(file).slice(0, 24) + " " + JSON.stringify(bad)); }
