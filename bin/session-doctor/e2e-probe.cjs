@@ -38,7 +38,7 @@ app.whenReady().then(async () => {
 		write();
 		app.exit(1);
 	}, WATCHDOG_MS);
-	const win = new BrowserWindow({ show: HEADFUL, width: 1400, height: 900, webPreferences: { backgroundThrottling: false } });
+	const win = new BrowserWindow({ show: HEADFUL, width: 1400, height: 900, webPreferences: { partition: "session-doctor-test", backgroundThrottling: false } });
 	win.webContents.setBackgroundThrottling(false);
 	win.webContents.on("console-message", (...a) => {
 		// 新签名是 (event)；旧签名是 (event, level, message)。
@@ -109,7 +109,7 @@ app.whenReady().then(async () => {
 			log: (q('#log') ? q('#log').textContent : '').slice(0, 4000),
 			logTail: (q('#log') ? q('#log').textContent : '').slice(-1500),
 			logLines: document.querySelectorAll('#log > div').length,
-			dlgText: q('.dlg') ? q('.dlg').textContent.slice(0, 120) : null,
+			dlgText: q('.dlg') ? q('.dlg').textContent : null,
 			actIds: Array.from(document.querySelectorAll(".toolbar.kinds input")).map((i) => i.id).join(",").slice(0, 260),
 			btnApplyId: Boolean(q("#btnApply")),
 			pickRemoveText: q('#pickAct-remove') && q('#pickAct-remove').closest('label') ? q('#pickAct-remove').closest('label').getAttribute('title') : null,
@@ -181,11 +181,24 @@ app.whenReady().then(async () => {
 	try {
 		result.res.initial = await read();
 		result.res.afterScan = await waitIdle();
-		result.res.turns = [await js('document.querySelector("#skipTurns").value')];
-		for (const turns of [1, 3]) {
-			await js('(()=>{const el=document.querySelector("#skipTurns");el.value='+turns+';el.dispatchEvent(new Event("change",{bubbles:true}))})()');
-			await waitIdle();
-			result.res.turns.push(await js('localStorage.getItem("sd.keepTurns")'));
+		const readTurns = () => js('({ value: document.querySelector("#skipTurns").value, scope: document.querySelector("#skipScope").textContent.trim(), saved: localStorage.getItem("sd.keepTurns") })');
+		const initial = await readTurns();
+		const setTurns = async (n) => {
+			await js('(() => { const el = document.querySelector("#skipTurns"); el.value = ' + JSON.stringify(n) + '; el.dispatchEvent(new Event("change", { bubbles: true })); })()');
+			const scan = await waitIdle();
+			if (scan.btnDisabled) throw new Error("修改轮数后重扫超时");
+			return readTurns();
+		};
+		result.res.turns = [initial];
+		try {
+			for (const n of [10, 1, 0]) result.res.turns.push(await setTurns(n));
+		} finally {
+			try {
+				await setTurns(initial.value);
+			} finally {
+				await js(initial.saved === null ? 'localStorage.removeItem("sd.keepTurns")' : 'localStorage.setItem("sd.keepTurns", ' + JSON.stringify(initial.saved) + ')');
+			}
+			result.res.turns.push(await readTurns());
 		}
 		// 拖动实验：用真实 mouse 事件驱动，不是直接改样式 —— 判的是「绑没绑事件」。
 		await step("dragSplit", `(async () => {
@@ -314,7 +327,13 @@ app.whenReady().then(async () => {
 		// 先记下真实 /apply 的响应体：界面失败时只显示一句 reason，判据要说得清是哪一条红。
 		// 2026-12-06 实测「结构判据不通过」时日志只截到 90 字，根因看不见。
 		await step("hookApply", "(() => { window.__applyLog = []; const of = window.fetch; window.fetch = async (u, o) => { const r = await of(u, o); if (String(u).indexOf(String.fromCharCode(47,97,112,112,108,121)) >= 0) { try { window.__applyLog.push(await r.clone().text()); } catch (e) {} } return r; }; return null; })()");
-		// ⑦ 真执行（沙箱副本上写盘）：勾可删 → 执行 → 确认 → 等 idle。
+        // 第一轮只看全选预览；取消后不应写盘。
+        await step("allActions", "(() => { document.querySelector('#pickAll').click(); document.querySelector('#btnApply').click(); })()");
+        result.res.allActionsDlg = await read();
+        await step("cancelAndClear", "(() => { document.querySelector('.dlg .btn').click(); document.querySelector('#pickAll').click(); })()");
+        // 写盘成功路径用隔离副本全量检查；跨轮拒绝由 check-protected-boundary 覆盖。
+        await step("fullScopeForApply", "(() => { const input = document.querySelector('#skipTurns'); input.value = '0'; input.dispatchEvent(new Event('change', { bubbles: true })); })()");
+        await waitIdle();
 		await step("pickRemoveAll", "(() => { const b = document.querySelector('#pickAct-remove'); if (b) b.click(); return null; })()");
 		await wait(400);
 		result.res.beforeRealApply = await read();

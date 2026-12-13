@@ -55,11 +55,14 @@ for (const file of ["session-fix.mjs", "signature-policy.mjs"]) {
   const packed = path.join(DIST, "win-unpacked/resources/app/bin/lib", file);
   if (!fs.readFileSync(packed).equals(fs.readFileSync(path.join(ROOT, "bin/lib", file)))) throw new Error("Packed source mismatch: " + file);
 }
-const desktop = path.join(os.homedir(), "Desktop/会话医生-安装.exe");
-if (fs.existsSync(desktop)) {
-  const backupDir = path.join(os.homedir(), ".pi/agent/backups/session-doctor-installers");
-  fs.mkdirSync(backupDir, { recursive: true });
-  fs.copyFileSync(desktop, path.join(backupDir, Date.now() + "-setup.exe"));
+console.log("Installer: " + installer + " (" + fs.statSync(installer).size + " bytes)");
+if (process.argv.includes("--copy-to-desktop")) {
+  const desktop = path.join(os.homedir(), "Desktop/会话医生-安装.exe");
+  if (fs.existsSync(desktop)) {
+    const backupDir = path.join(os.homedir(), ".pi/agent/backups/session-doctor-installers");
+    fs.mkdirSync(backupDir, { recursive: true });
+    fs.copyFileSync(desktop, path.join(backupDir, Date.now() + "-setup.exe"));
+  }
+  fs.copyFileSync(installer, desktop);
+  console.log("Installer: " + desktop + " (" + fs.statSync(desktop).size + " bytes)");
 }
-fs.copyFileSync(installer, desktop);
-console.log("Installer: " + desktop + " (" + fs.statSync(desktop).size + " bytes)");

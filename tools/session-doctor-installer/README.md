@@ -22,7 +22,7 @@ node tools/session-doctor-installer/build-installer.mjs --layout
 
 ## 产物与退路
 
-- 正式产物：`dist/SessionDoctor-<version>-setup.exe`，同时复制为桌面 `会话医生-安装.exe`。
+- 正式产物：`dist/SessionDoctor-<version>-setup.exe`，只有使用 `npm run build -- --copy-to-desktop` 才会额外复制为桌面 `会话医生-安装.exe`。
 - 覆盖前把桌面旧包存进 `~/.pi/agent/backups/session-doctor-installers/`。
 - `app/`、`dist/` 是生成物，不提交 Git；交付只给安装包。
 - 没有代码签名证书，Windows 可能提示未知发布者；不宣称已签名。

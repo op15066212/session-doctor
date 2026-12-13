@@ -126,10 +126,7 @@ function listFiles() {
 		}
 	};
 	walk(SESSIONS_ROOT, 0);
-	if (out.length > MAX_SESSION_FILES) {
-		console.error("会话文件 " + out.length + " 个，超过上限 " + MAX_SESSION_FILES + "，只处理最大的 " + MAX_SESSION_FILES + " 个");
-	}
-	return out.sort((a, b) => b.size - a.size).slice(0, MAX_SESSION_FILES);
+	return out.sort((a, b) => b.size - a.size);
 }
 
 /** 项目标签：会话文件所在的上一级目录名（原样，不猜路径）。 */
@@ -254,8 +251,7 @@ function cacheStamp(st) {
 	return String(st.mtimeMs) + ":" + String(st.size);
 }
 
-async function scanAll(keepTurns = DEFAULTS.keepTurns) {
-	const files = listFiles();
+async function scanAll(files, keepTurns = DEFAULTS.keepTurns) {
 	const out = [];
 	// 有界并发：一个文件几万条，解析是 CPU 活；串行会把 10 个文件的耗时加成一条线。
 	for (let i = 0; i < files.length; i += SCAN_CONCURRENCY) {
@@ -318,19 +314,20 @@ export function createDoctorServer() {
 		if (url.pathname === "/api/scan") {
 			const t = Date.now();
 			const keepTurns = parseKeepTurns(url.searchParams.get("keepTurns"));
-					const stampAll = listFiles().map((f) => {
-			try { const st = statSync(f.path); return f.path + ":" + st.mtimeMs + ":" + st.size; }
-			catch { return f.path + ":-1"; }
-		}).join("|");
-		if (stampAll + ":" + keepTurns === SCAN_ALL_CACHE.stamp && SCAN_ALL_CACHE.body) {
+			const candidates = listFiles();
+			const files = candidates.slice(0, MAX_SESSION_FILES);
+			res.setHeader("X-Session-Omitted", String(candidates.length - files.length));
+			const stamp = files.map(f => {
+				try { return f.path + ":" + cacheStamp(statSync(f.path)); }
+				catch { return f.path + ":-1"; }
+			}).join("|") + ":" + keepTurns;
+			if (stamp !== SCAN_ALL_CACHE.stamp || !SCAN_ALL_CACHE.body) {
+				const scanned = await scanAll(files, keepTurns);
+				SCAN_ALL_CACHE = { stamp, body: JSON.stringify(scanned) };
+				console.log("扫描 " + scanned.length + " 个文件，用时 " + (Date.now() - t) + "ms");
+			}
 			res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
 			res.end(SCAN_ALL_CACHE.body);
-			return;
-		}
-		const files = await scanAll(keepTurns);
-		SCAN_ALL_CACHE = { stamp: stampAll + ":" + keepTurns, body: JSON.stringify(files) };
-			console.log("扫描 " + files.length + " 个文件，用时 " + (Date.now() - t) + "ms");
-			json(200, files);
 			return;
 		}
 		if (url.pathname === "/api/apply" && req.method === "POST") {
@@ -413,12 +410,13 @@ json(200, { ok: true, folded: 0, removed: 0, partial: false, note: "这一类已
 			const rm = applyChosen(fold.lines, foldedEntries, chosen);
 			const afterFold = [...rm.lines, ...skippedLines];
 			const after = measure(rm.lines);
-			// editsRevoked 必传：context_edit 的 dup 规则删的正是「每个 target 唯一的那条复制品」，
-			// 那是有意撤销（模型下一轮会看到完整 thinking），但必须可数、可对账。
-			// 不传的话 verify 会按「一条都不许少」判，任何 dup 清理都被拒 —— 2026-11-26 实测。
-			// cleanIds 必传：清签名要逐条核对「选中且仍存活的那些不再带签名」。
-			// 不传的话 verify 只按数量判，遇到「条目同时被判为孤立思考、整条被删」就会误红。
-			const v = verify(before, after, { relinked: rl.relinked, compactionRelinkIds: rl.compactionRelinkIds, cleaned: cl.cleaned, cleanIds, usersMerged: rm.usersMerged, asstRemoved: rm.asstRemoved, editsRevoked: rm.editsRevoked, thinkRemoved: rm.thinkRemoved, foldsImages: true, maxImages: DEFAULTS.maxImages });
+			const expected = {
+				relinked: rl.relinked, compactionRelinkIds: rl.compactionRelinkIds,
+				cleaned: cl.cleaned, cleanIds, usersMerged: rm.usersMerged,
+				asstRemoved: rm.asstRemoved, editsRevoked: rm.editsRevoked, thinkRemoved: rm.thinkRemoved,
+				foldsImages: chosen.some(a => a.kind === "image-overflow"), maxImages: DEFAULTS.maxImages,
+			};
+			const v = verify(before, after, expected);
 			if (!v.ok) {
 				json(200, { ok: false, reason: "结构判据不通过，已拒绝写盘", checks: v.checks, relinkSkipped: rl.skipped, relinkSkipReasons: rl.skipReasons });
 				return;
@@ -431,9 +429,11 @@ json(200, { ok: true, folded: 0, removed: 0, partial: false, note: "这一类已
 					{ id: "relink-skipped", when: (x) => !x.changed && x.relinkSkipped, why: "选中的断链没有可验证修复来源，未写盘" },
 				],
 			);
-			if (writeVerdict.verdict === "blocked") {
-				// 2026-12-10：这不再是「失败」。人点了执行，结果就是「这一类没有可做的事」——
-				// 那不是错误，是没有工作。写盘没发生，所以不备份、不改文件，如实说明就够了。
+			if (writeVerdict.verdict !== "allowed") {
+				if (writeVerdict.verdict !== "blocked") {
+					json(200, { ok: false, reason: "写入条件未验证，未写盘：" + writeVerdict.why });
+					return;
+				}
 				json(200, { ok: true, folded: 0, removed: 0, partial: false, note: writeVerdict.why, relinkSkipped: rl.skipped, relinkSkipReasons: rl.skipReasons, backup: null, sizeMB: Math.round(statSync(target).size / 104857.6) / 10 });
 				return;
 			}
@@ -447,9 +447,16 @@ json(200, { ok: true, folded: 0, removed: 0, partial: false, note: "这一类已
 				return;
 			}
 			const outLines = afterFold.concat(curLines.slice(lines.length));
+			// 保护段及并发追加段不参与变换，但仍可能引用本次删除的条目。
+			if (curLines.length > scanEnd) {
+				const final = verify(measure(curLines), measure(outLines), { ...expected, foldsImages: false });
+				if (!final.ok) {
+					json(200, { ok: false, reason: "整份会话校验失败，未写入。请检查受保护或新追加的消息是否仍引用所选条目。", checks: final.checks });
+					return;
+				}
+			}
 			const { backup } = writeWithBackup(target, outLines, join(BACKUP_ROOT, stamp), expectRev);
-			// 备份只写不删会无界增长（实测 131 份 / 6.1 GB）。每次写完顺带收一次：
-			// 留最近 10 份、且不超过 7 天。清理失败不影响这次执行（备份是退路，不是主线）。
+			// 最近 10 份始终保留，其余只清理满 7 天的备份。
 			let pruned = null;
 			try { pruned = pruneBackups(BACKUP_ROOT, { keepRecent: 10, keepDays: 7 }); } catch { pruned = null; }
 			json(200, {

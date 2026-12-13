@@ -66,73 +66,10 @@ export function pickKey(fileIdx, a) {
 	return fileIdx + "|" + a.entry + ":" + (a.block === null || a.block === undefined ? "e" : a.block);
 }
 
-/** 当前视图的作用域：全部视图遍及所有文件，单文件视图只有那一份。
- *  抽成一处的原因：勾选、统计、批量选都读它；各写一遍必然有一处忘记 follow 当前视图。
- */
-/** 两个页面：常规清理（异常）与大体积清理（会话瘦身）。
- *  只在一处决定取哪份列表：下面所有读列表的地方都走 listOf，
- *  这样「换页」不会出现「顶栏统计是 A 页、列表是 B 页」。 */
-let page = "regular";
-export const PAGE = { REGULAR: "regular", SLIM: "slim", SHAKE: "shake" };
-export function currentPage() { return page; }
-export function setPage(p) {
-	page = p === PAGE.SLIM ? PAGE.SLIM : p === PAGE.SHAKE ? PAGE.SHAKE : PAGE.REGULAR;
-	// 换页要清勾选并回到全部视图：两页的条目不同源，留着上一页的 picks 会
-	// 让人以为「这一页也勾了这些」，执行时提交的却是看不见的项。
-	setState({ picks: new Set(), cur: ALL });
-}
-
-/** 整档瘦身的四类。第三页一行一类：勾上就是「这一类全部折掉」。 */
-export const SHAKE_MODES = [
-	{ id: "tools", kind: "big-toolcall", label: "工具结果", why: "大工具的入参与输出折成头尾" },
-	{ id: "images", kind: "dup-image", label: "图片", why: "重复或超限的图换成一行占位" },
-	{ id: "text", kind: "big-text", label: "长正文", why: "老轮次的长文本折成头尾（全库最大头）" },
-	{ id: "thinking", kind: "big-thinking", label: "思考", why: "长思考折成头尾，正文结构不动" },
-];
-
-/** 全库四行：每行代表所有文件的同一类。fileIdx=-1 表示跨文件，执行时展开成每个档一项。 */
-export function aggregateAll(files) {
-	return SHAKE_MODES.map((m) => {
-		let count = 0;
-		let bytes = 0;
-		let filesHit = 0;
-		const where = [];
-		for (const f of files) {
-			const hit = (f.slim || []).filter((a) => a.kind === m.kind || (m.id === "images" && a.kind === "image-overflow"));
-			if (hit.length) { filesHit += 1; where.push(files.indexOf(f)); }
-			count += hit.length;
-			bytes += hit.reduce((n, a) => n + (a.bytes || 0), 0);
-		}
-		return {
-			kind: m.kind, entry: -1, block: null, aggregate: true, acrossFiles: true, count, bytes, fileIdx: -1, fileIdxes: where,
-			why: m.label + "：" + count + " 项 · " + filesHit + " 个文件 · " + m.why,
-		};
-	});
-}
-/** 把当前文件的 slim 按四类汇总成四行。没有实例的类照样出现（0 项），让人一眼看到比例。 */
-export function aggregateRows(f) {
-	if (!f) return [];
-	const rows = f.slim || [];
-	return SHAKE_MODES.map((m) => {
-		const hit = rows.filter((a) => a.kind === m.kind || (m.id === "images" && a.kind === "image-overflow"));
-		return {
-			kind: m.kind, entry: -1, block: null, aggregate: true, count: hit.length,
-			bytes: hit.reduce((n, a) => n + (a.bytes || 0), 0),
-			why: m.label + "：" + hit.length + " 项 · " + m.why,
-		};
-	});
-}
-
-/** 当前页的列表。slim 缺字段时退回 anomalies：老服务端没有 slim，界面不该空白。 */
+/** 普通异常和大块候选共用一张清单。 */
 export function listOf(f) {
 	if (!f) return [];
-	// 2026-12-11 用户要求：三页合并成一页、一套逻辑。
-	// 合并口径：slim（宽，2048 字节、最近 3 轮）∪ anomalies（严，10240 字节、最近 30 轮），
-	// 按 kind+entry+block 去重。同一件事只出现一次，勾一次就够。
-	// 折叠类只从 slim 取（keepTurns:3 口径），不混 anomalies 的（keepTurns:30）。
-	// 2026-12-11 用户指出的矛盾：保护最近 3 轮，却把 3~30 轮之间的项也列出来、还能勾能执行，
-	// 执行时 applyFold 按 keepTurns:3 保护 → 折不动 → 回「无变化」→ 永远显示。两边必须同一口径。
-	// 删除/接链/清签名与轮次无关，照旧从 anomalies 取。
+	// 两份列表保护相同轮次。大块按较低阈值入选，按位置和类型去重。
 	const FOLD_KINDS = new Set(["big-text", "big-thinking", "big-toolcall", "dup-image", "image-overflow", "stale-image"]);
 	const seen = new Set();
 	const out = [];
@@ -154,8 +91,6 @@ function scopeOf(s = state) {
 /** 当前视图要显示的异常（每条带 fileIdx / fileName）。 */
 export function visibleAnomalies(s = state) {
 	if (s.cur === ALL) {
-		// 第三页在「全部会话」下只给四行（全库按类合并）。
-		// 2026-12-11 用户实测：每档 4 行 × 15 档 = 60 行，既重复又难读，还与「大体积清理」重叠。
 		const out = [];
 		s.files.forEach((f, fi) => {
 			for (const a of listOf(f)) out.push({ ...a, fileIdx: fi, fileName: f.name });
@@ -177,7 +112,7 @@ export function visibleAnomalies(s = state) {
  * 于是同一个文件在卡片上写「可折 2」、在清单里有 3 条 —— 两处各算一遍必然分叉。
  */
 export function fileTotals(f) {
-	let anomalies = 0, removable = 0, foldable = 0, relink = 0, clean = 0, bytes = 0;
+	let anomalies = 0, removable = 0, foldable = 0, stripped = 0, relink = 0, clean = 0, bytes = 0;
 	for (const a of listOf(f) || []) {
 		// 聚合行代表的是一批（改写账本 250 条就是一行）。计数按**真实条数**，
 		// 否则卡片写「可删 1」而执行真删 250 条 —— 关于不可逆动作的假话。2026-12-11 统一口径。
@@ -186,28 +121,27 @@ export function fileTotals(f) {
 		bytes += a.bytes || 0;
 		const act = actionOf(a.kind);
 		if (act === "remove") removable += n;
-		else if (act === "fold" || act === "strip") foldable += n;
+		else if (act === "fold") foldable += n;
+		else if (act === "strip" || act === "image") stripped += n;
 		else if (act === "relink" && canExecute(a)) relink += n;
 		else if (act === "clean") clean += n;
 	}
-	return { anomalies, removable, foldable, relink, clean, bytes };
+	return { anomalies, removable, foldable, stripped, relink, clean, bytes };
 }
 
 /** 统计：顶栏与汇总卡共用同一份算法。 */
 export function totals(s = state) {
-	let anomalies = 0, removable = 0, foldable = 0, relink = 0, clean = 0, bytes = 0;
+	let anomalies = 0, removable = 0, foldable = 0, stripped = 0, relink = 0, clean = 0, bytes = 0;
 	for (const f of s.files) {
 		const t = fileTotals(f);
-		anomalies += t.anomalies; removable += t.removable; foldable += t.foldable; bytes += t.bytes; relink += t.relink; clean += t.clean;
+		anomalies += t.anomalies; removable += t.removable; foldable += t.foldable; stripped += t.stripped; bytes += t.bytes; relink += t.relink; clean += t.clean;
 	}
-	return { files: s.files.length, anomalies, removable, foldable, relink, clean, bytes };
+	return { files: s.files.length, anomalies, removable, foldable, stripped, relink, clean, bytes };
 }
 
 /** 已勾选条目的统计。 */
 export function picked(s = state) {
 	let n = 0, bytes = 0;
-	// 与界面同源（含跨档聚合行）：用 listOf 会漏掉第三页的全库四行，
-	// 于是「全选 4577/4577」而「已勾选 0」—— 2026-12-11 真实界面实测到。
 	const scope = visibleAnomalies(s);
 	for (const a of scope) {
 		if (s.picks.has(pickKey(a.fileIdx, a))) {
@@ -354,7 +288,7 @@ export function groupPicks(s = state) {
 		if (!byFile.has(fi)) {
 			byFile.set(fi, {
 				index: fi, path: f.path, name: f.name, sizeMB: f.sizeMB, snapshot: f.snapshot,
-				entries: [], rem: 0, relink: 0, clean: 0, fold: 0, bytes: 0,
+				entries: [], counts: {}, bytes: 0,
 			});
 		}
 		const g = byFile.get(fi);
@@ -363,10 +297,8 @@ export function groupPicks(s = state) {
 			: { entry: a.entry, block: a.block, kind: a.kind, ...(typeof a.anomalyId === "string" ? { anomalyId: a.anomalyId } : {}), ...(typeof a.sig === "string" ? { sig: a.sig } : {}), ...(typeof a.repairCandidateId === "string" ? { repairCandidateId: a.repairCandidateId } : {}) };
 		g.entries.push(entry);
 		const n = a.aggregate ? a.count : 1;
-		if (actionOf(a.kind) === "remove") g.rem += n;
-		else if (actionOf(a.kind) === "relink") g.relink += n;
-		else if (actionOf(a.kind) === "clean") g.clean += n;
-		else g.fold += n;
+		const action = actionOf(a.kind);
+		g.counts[action] = (g.counts[action] || 0) + n;
 		g.bytes += a.bytes || 0;
 	};
 	// 与界面同源：visibleAnomalies（含跨档聚合行）。

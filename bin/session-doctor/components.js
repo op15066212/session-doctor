@@ -19,7 +19,7 @@ const html = htm.bind(h);
 const ROW = 34;
 
 /* ── 顶栏 ────────────────────────────────────────── */
-export function TopBar({ state, onScan, onKeepTurns, page, onSetPage, pages = [] }) {
+export function TopBar({ state, onScan, onKeepTurns }) {
 	const busy = state.phase === PHASE.SCAN || state.phase === PHASE.APPLY;
 	const label = state.phase === PHASE.SCAN ? "扫描中"
 		: state.phase === PHASE.APPLY ? "执行中"
@@ -30,17 +30,13 @@ export function TopBar({ state, onScan, onKeepTurns, page, onSetPage, pages = []
 			<span class="mark" aria-hidden="true">D</span>
 			<div class="titles">
 				<h1>会话医生</h1>
-				<p class="sub">扫描全部会话 · 出示异常 · 勾选执行 · 每次执行前整份备份</p>
+				<p class="sub">按体积从大到小，最多扫描 500 份会话 · 写入前整份备份</p>
 			</div>
-			<nav class="pages">
-				${pages.map((p) => html`
-					<button class=${page === p.id ? "page on" : "page"} disabled=${busy}
-						onClick=${() => onSetPage && onSetPage(p.id)}>${p.title}<span>${p.sub}</span></button>`)}
-			</nav>
 			<div class="spacer"></div>
 			<label class="skip-turns" for="skipTurns">跳过最近
 				<input id="skipTurns" type="number" min="0" max="1000" step="1" value=${state.keepTurns}
 					disabled=${busy} onChange=${onKeepTurns} style="width:5em;margin:0 .4em" />个大轮
+				<span id="skipScope" class="skip-scope" aria-live="polite">${state.keepTurns > 0 ? "最近 " + state.keepTurns + " 个大轮不检查" : "检查全部大轮"}</span>
 			</label>
 			<button id="btnScan" class="btn primary" disabled=${busy} onClick=${onScan}>
 				<span class="spin ${busy ? "on" : ""}" aria-hidden="true"></span>
@@ -132,14 +128,15 @@ export function Sidebar({ state, onSelect }) {
 			<div class="files">
 				<${Card}
 					cls=${"card summary" + (state.cur === ALL ? " sel" : "")}
-					name="全部会话" size=${t.files + " 个"}
+					name="本次扫描" size=${t.files + " 个"}
 					meta=${[
 						[t.anomalies + " 条异常", ""],
 						t.removable ? ["可删 " + t.removable, "warn"] : null,
+						t.stripped ? ["可移除块 " + t.stripped, "warn"] : null,
 						t.foldable ? ["可折 " + t.foldable, "warn"] : null,
 						t.relink ? ["可接 " + t.relink, "info"] : null,
 						t.clean ? ["可清 " + t.clean, "info"] : null,
-						t.anomalies === 0 ? ["全部干净", "good"] : null,
+						t.anomalies === 0 ? ["范围内未发现异常", "good"] : null,
 						["省 " + fmtMB(t.bytes), ""],
 					]}
 					onClick=${() => onSelect(ALL)} />
@@ -154,6 +151,7 @@ export function Sidebar({ state, onSelect }) {
 						meta=${[
 							[f.entries + " 条", ""],
 							ft.removable ? ["可删 " + ft.removable, "warn"] : null,
+							ft.stripped ? ["可移除块 " + ft.stripped, "warn"] : null,
 							ft.foldable ? ["可折 " + ft.foldable, "warn"] : null,
 							ft.relink ? ["可接 " + ft.relink, "info"] : null,
 							ft.clean ? ["可清 " + ft.clean, "info"] : null,
@@ -167,7 +165,7 @@ export function Sidebar({ state, onSelect }) {
 }
 
 /* ── 工具栏 ────────────────────────────────────── */
-export function Toolbar({ state, onToggleAll, onToggleActions, onToggleKind, onApply, page, onSetPage }) {
+export function Toolbar({ state, onToggleAll, onToggleActions, onToggleKind, onApply }) {
 	const busy = state.phase === PHASE.SCAN || state.phase === PHASE.APPLY;
 	const p = picked(state);
 	// 作用域写进 title，不只在代码里：单文件视图下「全部可删」指的是这一份，
@@ -308,7 +306,7 @@ export function RowList({ state, onToggle }) {
 		return html`<div class="vwrap" ref=${parentRef}>
 			<div class="empty">
 				<div class="ico">✓</div>
-				<div>${state.cur === ALL ? "全部会话干净，没有可处理的异常" : "这个文件没有异常"}</div>
+				<div>本次检查范围内未发现异常</div>
 			</div>
 		</div>`;
 	}
@@ -373,57 +371,6 @@ export function ConfirmDialog({ open, title, body, onCancel, onConfirm }) {
 				<div class="acts">
 					<button class="btn" onClick=${onCancel}>取消</button>
 					<button class="btn danger" onClick=${onConfirm}>确定执行</button>
-				</div>
-			</div>
-		</div>`;
-}
-
-/* ── 会话瘦身（大体积）─────────────────────────── */
-
-/** 四组的显示名与顺序：与 pi-context-shake 的 tools/images/thinking 三类对齐，另加文本。 */
-const SLIM_GROUPS = [
-	["tools", "工具结果"],
-	["text", "长正文"],
-	["thinking", "思考"],
-	["images", "图片"],
-];
-
-/**
- * 瘦身面板：只折叠，不删会话。
- *
- * 为什么复用 .mask/.dlg 而不是新造抽屉样式：这两个类已经在 ConfirmDialog 里被端到端判据钉过，
- * 新写一套等于再造一个「点了没反应」的入口。
- */
-export function SlimDialog({ open, rows, busy, onClose, onFold }) {
-	if (!open) return null;
-	const by = new Map();
-	for (const r of rows) {
-		const g = r.group || "other";
-		if (!by.has(g)) by.set(g, []);
-		by.get(g).push(r);
-	}
-	const total = rows.reduce((n, r) => n + r.bytes, 0);
-	return html`
-		<div class="mask on">
-			<div class="dlg slimdlg" role="dialog" aria-modal="true">
-				<h2>会话瘦身</h2>
-				<p>只折叠，不删会话，也不改条目 id。折叠后保留头尾，正文仍能展开看。合计可省约 <b>${fmtMB(total)}</b>。</p>
-				<ul class="slim-list">
-					${SLIM_GROUPS.map(([g, label]) => {
-						const list = by.get(g) || [];
-						if (!list.length) return null;
-						const b = list.reduce((n, r) => n + r.bytes, 0);
-						return html`<li class="slim-row" key=${g}>
-							<span class="slim-k">${label}</span>
-							<span class="slim-m">${list.length} 项 · ${fmtMB(b)}</span>
-							<span class="slim-w">${list[0].why || ""}</span>
-							<button class="btn tiny" disabled=${busy} onClick=${() => onFold(list)}>收缩这组</button>
-						</li>`;
-					})}
-				</ul>
-				<div class="acts">
-					<button class="btn" onClick=${onClose}>关闭</button>
-					<button class="btn slimgo" disabled=${busy || !rows.length} onClick=${() => onFold(rows)}>收缩全部（${rows.length} 项）</button>
 				</div>
 			</div>
 		</div>`;

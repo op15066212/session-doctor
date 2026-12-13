@@ -7,9 +7,8 @@
 import { h, render } from "./vendor/preact.mjs";
 import htm from "./vendor/htm.mjs";
 import { api } from "./api.js";
-import { PHASE, ALL, getState, currentPage, setPage, PAGE, setState, subscribe, togglePick, toggleAll, toggleActions, toggleKind, groupPicks, unavailablePicks } from "./store.js";
-import { fmtMB, fmtClock, shortName } from "./format.js";
-import { PAGES, pageById, modeState, toggleMode, SHAKE } from "./pages.js";
+import { PHASE, ALL, getState, totals, setState, subscribe, togglePick, toggleAll, toggleActions, toggleKind, groupPicks, unavailablePicks } from "./store.js";
+import { fmtClock } from "./format.js";
 import { TopBar, ErrorBar, WarnBar, StatusBar, Sidebar, Toolbar, RowList, LogPanel, Splitter, ConfirmDialog } from "./components.js";
 
 // 记住上次拖出来的分割位置：侧栏宽度、日志高度。读不到就用 CSS 默认值。
@@ -46,7 +45,7 @@ window.addEventListener("resize", () => {
 const html = htm.bind(h);
 
 /** 只为确认框与日志留的局部状态（不进 store：它们是瞬时 UI，不是数据）。 */
-let ui = { slim: false, asking: false, log: ["就绪。点右上角「重新扫描」开始。"] };
+let ui = { asking: false, log: ["就绪。点右上角「重新扫描」开始。"] };
 function setUi(patch) {
 	ui = { ...ui, ...patch };
 	repaint();
@@ -68,19 +67,12 @@ function repaint() {
 }
 
 function App({ state, ui }) {
-	const busy = state.phase === PHASE.SCAN || state.phase === PHASE.APPLY;
-	const pid = currentPage();
-	const page = pageById(pid);
-	const body = page.render({
-		state, ui, busy,
-		togglePick: (a, on) => togglePick(a.fileIdx, a, on),
-		onShake: { toggle: (id) => { toggleMode(id); setState({}); }, run: () => doShake(modeState()) },
-	});
+	const body = html`<${RowList} key=${state.cur} state=${state} onToggle=${(a, on) => togglePick(a.fileIdx, a, on)} />`;
 	return html`
-		<${TopBar} state=${state} onScan=${scan} onKeepTurns=${changeKeepTurns} page=${pid} onSetPage=${setPage} pages=${PAGES} />
+		<${TopBar} state=${state} onScan=${scan} onKeepTurns=${changeKeepTurns} />
 		<${ErrorBar} state=${state} onRetry=${scan} />
 		<${WarnBar} state=${state} />
-		<${StatusBar} state=${state} onOpenSlim=${() => setPage(PAGE.SLIM)} />
+		<${StatusBar} state=${state} />
 		<main class="body">
 			<${Sidebar} state=${state} onSelect=${selectFile} />
 			<${Splitter} dir="v" />
@@ -91,13 +83,12 @@ function App({ state, ui }) {
 		</main>
 		<${Splitter} dir="h" />
 		<${LogPanel} lines=${ui.log} />
-		<${ConfirmDialog}
 			<${ConfirmDialog}
 				open=${ui.asking}
-				title="确认执行？"
-				body=${ui.askBody || ""}
-				onCancel=${() => setUi({ asking: false })}
-				onConfirm=${doApply} />
+			title="确认执行？"
+			body=${ui.askBody || ""}
+			onCancel=${() => setUi({ asking: false, plan: null })}
+			onConfirm=${doApply} />
 `;
 }
 
@@ -163,14 +154,13 @@ async function runScan(opts = {}) {	scanning = true;
 			return;
 		}
 		const ms = Math.round(performance.now() - t0);
-		const n = res.data.reduce((k, f) => k + f.anomalies.length, 0);
-		// 保留当前视图：执行完的重扫若跳回「全部会话」，人刚盯着的那个文件就丢了，
-		// 而他要看的恰恰是那个文件有没有被改坏。下标越界才回 ALL。
-		const keep = getState().cur;
-		const cur = keep !== ALL && res.data[keep] ? keep : ALL;
+		const n = totals({ files: res.data }).anomalies;
+		const previous = getState().files[getState().cur]?.path;
+		const index = res.data.findIndex(f => f.path === previous);
+		const cur = index < 0 ? ALL : index;
 		setState({
 			phase: PHASE.IDLE, files: res.data, cur, picks: new Set(),
-			stamp: fmtClock(), durationMs: ms, progress: null, error: "", warn: "",
+			stamp: fmtClock(), durationMs: ms, progress: null, error: "", warn: res.omitted ? "受 500 份上限限制，未扫描较小的 " + res.omitted + " 份文件。" : "",
 		});
 		const line = "扫描完成：" + res.data.length + " 个文件，" + n + " 条异常（用时 " + ms + " ms）。";
 		pushLog([line]);
@@ -180,48 +170,30 @@ async function runScan(opts = {}) {	scanning = true;
 	}
 }
 
-/** 整档瘦身：对选中范围每个文件提交「按类全清」的聚合项，服务端自己重判定。 */
-async function doShake(modes) {
-	const kinds = SHAKE.kindsOf(modes);
-	if (!kinds.length || applying) return;
-	applying = true;
-	setState({ phase: PHASE.APPLY, progress: { done: 0, total: kinds.length, note: "整档瘦身中" } });
-	const st = getState();
-	const targets = st.cur === ALL ? st.files : [st.files[st.cur]].filter(Boolean);
-	let folded = 0, failed = 0;
-	for (const f of targets) {
-		const items = kinds.map((kind) => ({ kind, entry: -1, block: null, aggregate: true }));
-		const out = await api.apply(f.path, f.snapshot, items, getState().keepTurns);
-		if (out.ok && out.data && out.data.ok) { folded += out.data.folded || 0; pushLog("已瘦身 " + shortName(f.name, 22) + "：" + (out.data.folded || 0) + " 块"); }
-		else { failed += 1; pushLog("瘦身失败 " + shortName(f.name, 22) + "：" + ((out.data && out.data.reason) || out.error || "未知原因")); }
-	}
-	applying = false;
-	setState({ phase: PHASE.IDLE, progress: null });
-	pushLog("整档瘦身完成：共 " + folded + " 块" + (failed ? "，" + failed + " 份失败" : ""));
-	await runScan({ silent: true });
-}
-
 function askApply() {
 	const groups = groupPicks();
 	const skipped = unavailablePicks();
 	if (!groups.length && !skipped.length) return;
-	const rem = groups.reduce((n, g) => n + g.rem, 0);
-	const fold = groups.reduce((n, g) => n + g.fold, 0);
-	const bytes = groups.reduce((n, g) => n + g.bytes, 0);
-	setUi({
-		asking: true,
-		askBody: (groups.length
-			? "将改动 " + groups.length + " 个文件：删 " + rem + " 条、折 " + fold + " 块，约省 " + fmtMB(bytes)
-			: "没有可安全执行的选中项。")
-			+ (skipped.length ? "\n\n将跳过 " + skipped.length + " 个没有可验证修复来源的异常，未写入这些项。" : "")
-			+ "\n\n执行前每个文件整份备份到 .session-backups/<时间戳>/；结构判据不通过就拒绝写盘。",
-	});
+	const counts = {};
+	for (const group of groups) {
+		for (const [action, count] of Object.entries(group.counts)) counts[action] = (counts[action] || 0) + count;
+	}
+	const labels = { remove: "删除条目", fold: "折叠内容", image: "移除原图", strip: "移除无结果调用", relink: "修复链接", clean: "清理思考签名" };
+	const details = Object.entries(counts).map(([key, n]) => labels[key] + " " + n).join("、");
+	const askBody = [
+		groups.length ? "涉及 " + groups.length + " 个文件，已选：" + details + "。" : "没有可安全执行的选中项。",
+		counts.image && "即使图片没有重复也会移除，恢复原图需要备份。",
+		counts.remove && "删除可能连带清理失效引用、重接父链或合并相邻用户消息。",
+		skipped.length && "另有 " + skipped.length + " 项缺少修复依据，将跳过。",
+		"逐文件校验，通过后先整份备份再写入。未通过的文件不写入。",
+	].filter(Boolean).join("\n");
+	setUi({ asking: true, askBody, plan: { groups, skipped, keepTurns: getState().keepTurns } });
 }
 
-async function doApply() {	if (applying) return;
-	const skipped = unavailablePicks();
-	const groups = groupPicks();
-	setUi({ asking: false });
+async function doApply() {
+	if (applying || !ui.asking || !ui.plan) return;
+	const { groups, skipped, keepTurns } = ui.plan;
+	setUi({ asking: false, plan: null });
 	if (!groups.length) {
 		if (skipped.length) {
 			const lines = skipped.map(({ file, anomaly }) => '<span class="no">✕ 跳过，无法安全修复</span>  ' + file.slice(0, 30) + '  ' + (anomaly.why || "没有可验证的修复来源"));
@@ -246,7 +218,7 @@ async function doApply() {	if (applying) return;
 				phase: PHASE.APPLY,
 				progress: { done: i, total: groups.length, note: "执行中 " + (i + 1) + "/" + groups.length + "：" + g.name.slice(0, 18) + "…" },
 			});
-			const res = await api.apply(g.path, g.snapshot, g.entries, getState().keepTurns);
+			const res = await api.apply(g.path, g.snapshot, g.entries, keepTurns);
 			if (!res.ok) {
 				failed += 1;
 			const why = res.error || "服务没给原因（这条本身是缺陷：失败必须说出为什么）";
@@ -257,7 +229,7 @@ async function doApply() {	if (applying) return;
 			if (r.ok) {
 				const bits = [];
 				if (r.removed) bits.push("删 " + r.removed);
-				if (r.stripped) bits.push("摘块 " + r.stripped);
+				if (r.stripped) bits.push("移除图片或调用块 " + r.stripped);
 				if (r.usersMerged) bits.push("并 user " + r.usersMerged);
 				if (r.folded) bits.push("折 " + r.folded);
 				if (r.cascadedEdits) bits.push("级联 " + r.cascadedEdits);

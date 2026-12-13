@@ -102,7 +102,7 @@ if (!seeds.length) {
  *   zero-token    assistant 空 content + totalTokens 0
  *   thinking-only 只有思考、没正文没工具调用
  *   ws-only       只有空白文本
- * 后面跟 40 轮正常问答，让大块落在「最近 30 轮」之外（否则按设计不折）。
+ * 后面跟多轮正常问答，让候选落在保护范围之外。
  */
 function makeFixture() {
 	const t = "2026-01-01T00:00:00.000Z";
@@ -119,7 +119,7 @@ function makeFixture() {
 	 */
 	const push = (role, content, usage, opts = {}) => {
 		const id = "fx" + String(++n).padStart(4, "0");
-		const m = { role, content };
+		const m = { role, content, ...opts.metadata };
 		if (usage) m.usage = usage;
 		lines.push(JSON.stringify({ type: "message", id, parentId: prev, timestamp: t, message: m }));
 		prev = id;
@@ -134,6 +134,9 @@ function makeFixture() {
 	const sys = "You are a test assistant. ".repeat(40);
 	push("system", sys);
 	push("assistant", [{ type: "text", text: "老轮次的大正文。".repeat(2000) }]);   // ≈ 20KB，会被折
+	push("user", [{ type: "image", data: "YWJj", mimeType: "image/png" }]);
+	push("assistant", [{ type: "thinking", thinking: "暂存思考", thinkingSignature: "fixture-signature" }, { type: "text", text: "图片已收到" }], null,
+		{ metadata: { api: "openai-completions", provider: "openai", model: "gpt-4" } });
 	for (let i = 0; i < 40; i += 1) {
 		push("user", [{ type: "text", text: "问 " + i }]);
 		// 每条 assistant 后跟一条改写账本 → 40 条 < CAP(200)，逐条列出；再加 250 条专门测聚合。
@@ -172,6 +175,7 @@ process.env.SESSION_DOCTOR_DIR = sandbox;
 process.env.SESSION_DOCTOR_BACKUP = backup;
 const { startServer } = await import("./session-doctor.mjs");
 const server = await startServer({ port: 7791 });
+if (server.reused) throw new Error("拒绝复用已有服务：界面测试只能操作沙箱副本。");
 const url = "http://127.0.0.1:" + server.port + "/";
 // 参数走环境变量：electron <app> <args> 带 URL 参数时会 rc=127 静默死掉（实测）。
 const child = spawn(electron, [dir], {
@@ -213,7 +217,17 @@ const t = (label, ok, detail) => checks.push([label, Boolean(ok), detail]);
 t("启动即扫描中（按钮禁用）", res.initial.btnDisabled === true, res.initial.phase);
 t("启动即有转圈", res.initial.spin === true);
 t("扫描完成后按钮可点", res.afterScan.btnDisabled === false, res.afterScan.phase);
-	t("前端默认跳过三大轮，改为一轮后可恢复", res.turns?.join(",") === "3,1,3", JSON.stringify(res.turns));
+{
+	const states = res.turns || [];
+	const first = states[0];
+	const expected = [first?.value, "10", "1", "0", first?.value];
+	t("独立存储首次启动默认跳过三轮", first?.saved === null && first.value === "3", JSON.stringify(first));
+	t("修改轮数后控件、范围文字和存储一致", states.length === expected.length && expected.every((n, i) => {
+		const s = states[i];
+		return s?.value === n && s.scope === (n === "0" ? "检查全部大轮" : "最近 " + n + " 个大轮不检查") &&
+			s.saved === (i === 0 || i === expected.length - 1 ? first.saved : n);
+	}), JSON.stringify(states));
+}
 t("扫描完成后转圈停", res.afterScan.spin === false);
 t("扫描完成后状态点变绿", String(res.afterScan.dot || "").includes("ok"), res.afterScan.dot);
 t("扫描完成显示时间戳与耗时", /\d\d:\d\d:\d\d · \d+\.\ds/.test(res.afterScan.stamp || ""), res.afterScan.stamp);
@@ -269,6 +283,8 @@ t("单条勾选生效", Number(res.afterOnePick.nPick) >= 1, res.afterOnePick.nP
 // ── 执行 ──
 t("点执行弹出确认框", res.afterApplyClick.dlgOpen === true);
 t("取消后确认框关闭", res.afterCancel.dlgOpen === false);
+t("确认框列出实际删除动作", /删除条目 [1-9]/.test(res.applyDlg.dlgText));
+t("全选确认框区分原图、正文和签名", ["移除原图", "折叠内容", "清理思考签名"].every(label => res.allActionsDlg.dlgText.includes(label)));
 
 // ── 部分失败：必须是警告条，不能冒充「连不上」──
 // 用户实测的形状：某文件结构判据不过（悬空 context_edit:54），界面却显示「连不上本地服务」+ 红点。
@@ -306,7 +322,7 @@ const cardNums = (text) => {
 	const t = String(text || "");
 	return {
 		rem: Number((t.match(/可删 (\d+)/) || [0, 0])[1]),
-		fold: Number((t.match(/可折 (\d+)/) || [0, 0])[1]),
+		fold: Number((t.match(/可折 (\d+)/) || [0, 0])[1]) + Number((t.match(/可移除块 (\d+)/) || [0, 0])[1]),
 		rel: Number((t.match(/可接 (\d+)/) || [0, 0])[1]),
 		clean: Number((t.match(/可清 (\d+)/) || [0, 0])[1]),
 	};

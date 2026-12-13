@@ -329,7 +329,8 @@ function foldText(s, o, label) {
 	const tB = Math.min(800, Math.max(80, Math.floor(buf.length / 16)));
 	const head = buf.subarray(0, hB).toString("utf8").replace(/\uFFFD+$/, "");
 	const tail = buf.subarray(buf.length - tB).toString("utf8").replace(/^\uFFFD+/, "");
-	const next = head + "…［已折叠" + label + " " + (buf.length - hB - tB) + " 字，原 " + buf.length + " 字］…" + tail;
+	const omitted = buf.length - Buffer.byteLength(head) - Buffer.byteLength(tail);
+	const next = head + "…［已折叠" + label + " " + omitted + " 字节，原 " + buf.length + " 字节］…" + tail;
 	const saved = buf.length - Buffer.byteLength(next, "utf8");
 	if (saved <= 0) return null;
 	return { next, saved };
@@ -376,7 +377,8 @@ const out = [];
 		if (ce && ce.type === "compaction" && typeof ce.summary === "string") {
 			const sb = bytesOf(ce.summary);
 			if (sb > o.minBytes && ce.summary.indexOf(FOLD_MARK) < 0) {
-				out.push({ entry: i, block: -1, kind: KIND.BIG_TEXT, bytes: sb - bytesOf(ce.summary.slice(0, o.head) + ce.summary.slice(-o.tail)), why: "老轮次的压缩摘要（被后续摘要取代，只留头尾）", preview: "compaction" });
+				const summary = foldText(ce.summary, o, "正文");
+				if (summary) out.push({ entry: i, block: -1, kind: KIND.BIG_TEXT, bytes: summary.saved, why: "老轮次的压缩摘要（被后续摘要取代，只留头尾）", preview: "compaction" });
 			}
 		}
     const e = entries[i];
@@ -504,7 +506,7 @@ const out = [];
         // 上游按「张数」限流（超过 20 张就省略历史图，即 magpie-image-cap 那条提示），
         // 折成占位不减少张数 —— 所以老轮次优先「摘掉」，只有不重复的最近图才折成占位。
         if (inScope) {
-          out.push({ entry: i, block: k, kind: KIND.STALE_IMAGE, bytes: b.data.length, why: "老轮次的图片（最近 " + o.keepTurns + " 个大轮之外）：摘掉它才腾得出上游的图片张数配额", preview: b.mimeType + " " + Math.round(b.data.length / 1024) + "KB" });
+          out.push({ entry: i, block: k, kind: KIND.STALE_IMAGE, bytes: b.data.length, why: "本次检查范围内的原图，即使未重复也可移除", preview: b.mimeType + " " + Math.round(b.data.length / 1024) + "KB" });
           continue;
         }
         if (o.foldImages === "all" || isDup) {
@@ -520,7 +522,7 @@ const out = [];
       if (b.type === "text" && typeof b.text === "string" && !isFoldedBlock(b) && bytesOf(b.text) > o.minBytes) {
         const ft = foldText(b.text, o, "正文");
 					if (!ft) continue;
-					out.push({ entry: i, block: k, kind: KIND.BIG_TEXT, bytes: ft.saved, why: "老轮次的长正文（最近 " + o.keepTurns + " 个大轮之外）", preview: clip(b.text) });
+					out.push({ entry: i, block: k, kind: KIND.BIG_TEXT, bytes: ft.saved, why: "本次检查范围内的长正文", preview: clip(b.text) });
         continue;
       }
       if (b.type === "thinking" && typeof b.thinking === "string" && !isFoldedBlock(b) && bytesOf(b.thinking) > o.minBytes) {
@@ -769,17 +771,7 @@ export function measure(lines) {
 export function verify(before, after, expect = {}) {
   const checks = [
     ["坏行", after.bad === 0, after.bad],
-    // 这两条判的是「本次动作没造出新的死引用」，不是「文件里一条都没有」。
-    // 旧口径写的是 === 0，于是任何原本就带死引用的文件、执行任何动作都被拒绝写盘。
-    // 2026-11-25 实测：会话 2026-11-20T00-42-25-558Z 有 100526 条 context_edit、其中 54 条本来
-    // 就指向不存在的 targetId（另一条写入路径留下的，与清理无关），结果连「删一条空壳」都被拒。
-    // 判据把既有缺陷算到本次动作头上，人就只能学会忽略它。
-    // thinking 块数（2026-11-26 事故补，同日第二次改口径）。
-    // 事故：摘块函数不看 kind，把清签名那批当成摘块目标，17 个会话 22024 个 thinking 块被整块摘光；
-    // 而当时只数签名 —— 签名确实归零，所以判据一路绿灯。块数是唯一能看出这件事的数。
-    // 为什么不是「块数完全不变」：删「孤立思考」是**设计好的**删除（只有思考、无正文无工具调用的碎片），
-    // 删它必然少一个块。写死 === before 会把合法删除判红（实测 1103 → 1102，一个文件被拒写盘）。
-    // 正确口径：下降量 == 被删条目里带的块数。多降的才是事故。
+    // 只允许删除所选条目自带的思考块。
     ["thinking 块数下降量 == 被删条目里的块数",
       before.thinkBlocks - after.thinkBlocks === (expect.thinkRemoved ?? 0),
       before.thinkBlocks + " → " + after.thinkBlocks + "，删掉的条目里带 " + (expect.thinkRemoved ?? 0) + " 块"],
@@ -822,6 +814,7 @@ export function verify(before, after, expect = {}) {
       before.orphan + " → " + after.orphan + "，parent 接链 " + ((expect.relinked ?? 0) - (expect.compactionRelinkIds ?? []).length) + " + compaction " + (expect.compactionRelinkIds ?? []).length + " + 删悬空 " + (expect.orphansDropped ?? 0)],
     ["接链后 compaction 指针有效", (expect.compactionRelinkIds ?? []).every(id => before.compactionFirstKept.has(id) && after.compactionFirstKept.has(id) && before.compactionFirstKept.get(id) !== after.compactionFirstKept.get(id) && after.idSet.has(after.compactionFirstKept.get(id))), (expect.compactionRelinkIds ?? []).length + " 个 compaction"],
     ["悬空 context_edit 不新增", after.dangling <= before.dangling, before.dangling + " → " + after.dangling],
+    ["悬空压缩起点不新增", after.compactionOrphan <= before.compactionOrphan, before.compactionOrphan + " → " + after.compactionOrphan],
     // 链尾判据只挡「原链尾还在、却不再是最后一条」——那说明行序被打乱，或东西被插到它后面。
     // 原链尾被删掉时链尾必然前移（删的就是最后一条），那不是损坏：user / assistant 条数已另判。
     ["链尾顺序不变", after.last === before.last || !after.idSet.has(before.last), before.last + " → " + after.last],
@@ -1368,33 +1361,12 @@ export function applyFold(lines, entries, chosen, opts = {}) {
   const out = [];
   let folded = 0;
   let bytes = 0;
-  // 头尾长度要按实际长度自适应（2026-12-11 真实环境实测）：
-  // 判定门槛是 minBytes（2048），而固定头尾 3000+800 让 2048~3800 字的块
-  // 「被判为可折、却折不动」（slice 后没变短），于是显示执行成功、条目还在。
-  // 现在：超过门槛的块一律折到原长的 1/3 + 1/8，折完必然远低于门槛。
-  // 2026-12-11 用户指出的矛盾：保护最近 3 轮，却把 3~30 轮的项也列出来、还能勾能执行，
-  // 执行又按 keepTurns:3 保护 → 折不动 → 回「无变化」→ 永远显示。
-  // 折叠产物必须**按字节**小于门槛，否则折完仍被判为可折，永远清不完。
-  // head/tail 现在是字节数：目标 = minBytes/4 与 minBytes/16，加标记后约为门槛的 1/3。
-  const foldStr = (s, head, tail, label) => {
-    if (typeof s !== 'string') return null;
-    const buf = Buffer.from(s, 'utf8');
-    const cap = Math.max(400, Math.floor(o.minBytes / 3));
-    if (buf.length <= cap) return null;
-    const hB = Math.min(head, Math.max(120, Math.floor(buf.length / 4)));
-    const tB = Math.min(tail, Math.max(80, Math.floor(buf.length / 16)));
-    const headTxt = buf.subarray(0, hB).toString('utf8').replace(/\uFFFD+$/, '');
-    const tailTxt = buf.subarray(buf.length - tB).toString('utf8').replace(/^\uFFFD+/, '');
-    const next = headTxt + '…［已折叠' + label + ' ' + (buf.length - hB - tB) + ' 字，原 ' + buf.length + ' 字］…' + tailTxt;
-    bytes += buf.length - Buffer.byteLength(next, 'utf8');
-    return next;
-  };
   for (let i = 0; i < entries.length; i += 1) {
     const e = entries[i];
 		// 顶层字段折叠（compaction.summary）：block = -1。必须放在 applyFold 里，不能放 applyStripBlocks。
 		const topA = byKey.get(i + ":-1");
 		if (topA && e && typeof e.summary === "string") {
-			const nextTop = foldStr(e.summary, o.head, o.tail, "正文");
+			const nextTop = foldText(e.summary, o, "正文")?.next;
 			if (nextTop) { e.summary = nextTop; folded += 1; out.push(JSON.stringify(e)); continue; }
 		}
     const content = e?.message?.content;
@@ -1412,12 +1384,12 @@ export function applyFold(lines, entries, chosen, opts = {}) {
         changed = true; folded += 1; continue;
       }
       if (a.kind === KIND.BIG_TEXT) {
-        const next = foldStr(b.text, o.head, o.tail, "正文");
+        const next = foldText(b.text, o, "正文")?.next;
         if (next) { content[k] = { ...b, text: next, foldedFrom: String(b.text).length }; changed = true; folded += 1; }
         continue;
       }
       if (a.kind === KIND.BIG_THINKING) {
-        const next = foldStr(b.thinking, o.headThink, o.tailThink, "思考");
+        const next = foldText(b.thinking, o, "思考")?.next;
         if (next) { content[k] = { ...b, thinking: next, foldedFrom: String(b.thinking).length }; changed = true; folded += 1; }
         continue;
       }
@@ -1426,7 +1398,7 @@ export function applyFold(lines, entries, chosen, opts = {}) {
         let touched = false;
         for (const [key, value] of Object.entries(b.arguments)) {
           if (typeof value === "string" && bytesOf(value) > o.minBytes) {
-            const next = foldStr(value, 800, 200, "参数");
+            const next = foldText(value, o, "参数")?.next;
             if (next) { args[key] = next; touched = true; } else args[key] = value;
           } else args[key] = value;
         }

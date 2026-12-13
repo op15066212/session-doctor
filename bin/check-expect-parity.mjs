@@ -30,8 +30,11 @@ for (const file of ENTRIES) {
     if (line.indexOf("verify(") < 0) continue;
     if (line.indexOf("export function verify") >= 0) continue;
     const expr = line + " " + (lines[i + 1] || "");
-    if (expr.indexOf("{") < 0) continue;
-    const missing = REQUIRED.filter((k) => expr.indexOf(k) < 0);
+    const shared = /verify\(.*(?:,\s*expected\)|\.\.\.expected)/.test(line)
+      ? src.match(/const expected = \{([\s\S]*?)\};/)?.[1] : undefined;
+    const keys = shared ?? expr;
+    if (!shared && !expr.includes("{")) continue;
+    const missing = REQUIRED.filter(k => !new RegExp("\\b" + k + "\\s*:").test(keys) && !new RegExp("(?:\\{|,)\\s*" + k + "\\s*[,}]").test(keys));
     scanned.push({ file, line: i + 1, missing });
   }
 }
