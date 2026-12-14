@@ -16,7 +16,7 @@ import { TopBar, ErrorBar, WarnBar, StatusBar, Sidebar, Toolbar, RowList, LogPan
 // 重启后主面板只剩几十像素，三个页签的列表全看不见——用户以为是页面坏了。
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 try {
-	const savedTurns = Number(localStorage.getItem("sd.keepTurns") ?? 3);
+	const savedTurns = Number(localStorage.getItem("sd.keepTurns") ?? getState().keepTurns);
 	if (Number.isSafeInteger(savedTurns) && savedTurns >= 0 && savedTurns <= 1000) setState({ keepTurns: savedTurns });
 	const vw = window.innerWidth || 1200;
 	const vh = window.innerHeight || 800;

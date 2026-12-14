@@ -23,12 +23,11 @@ const signed = text => [{ type: "thinking", thinking: text, thinkingSignature: "
 const entries = [{ type: "session", version: 3, id: "test", timestamp: "2026-11-29T00:00:00.000Z", cwd: sandbox },
   { type: "message", id: "a1", parentId: null, message: { role: "assistant", api: "openai-completions", provider: "test", model: "qwen", content: signed("original") } },
   { type: "context_edit", id: "ed", parentId: "a1", targetId: "a1", replacement: { content: signed("edited answer") } },
-  // 2026-12-11：所有检测都跳过最近 3 个大轮（一条 user 消息一个大轮）。
-  // 这个 fixture 只验「装好的应用能扫出候选、能按内容指纹执行」，所以把待检的 a1 放在 3 个大轮之外，
-  // 而不是去放宽判定 —— 放宽了，这条判据就管不到真实行为。
-  { type: "message", id: "u1", parentId: "ed", message: { role: "user", content: [{ type: "text", text: "第 1 轮" }] } },
-  { type: "message", id: "u2", parentId: "u1", message: { role: "user", content: [{ type: "text", text: "第 2 轮" }] } },
-  { type: "message", id: "u3", parentId: "u2", message: { role: "user", content: [{ type: "text", text: "第 3 轮" }] } }];
+  // 让待检的 a1 刚好落在默认保护范围之外。
+  ...Array.from({ length: 30 }, (_, i) => ({
+    type: "message", id: "u" + (i + 1), parentId: i ? "u" + i : "ed",
+    message: { role: "user", content: [{ type: "text", text: "第 " + (i + 1) + " 轮" }] }
+  }))];
 const original = entries.map(JSON.stringify).join("\n") + "\n"; fs.writeFileSync(file, original);
 const port = 17892;
 try { await fetch("http://127.0.0.1:" + port + "/api/ping", { signal: AbortSignal.timeout(500) }); throw new Error("Validation port occupied; refusing reuse"); }

@@ -12,6 +12,7 @@
  *                     └─err→ error
  */
 
+import { DEFAULT_KEEP_TURNS } from "./turns.js";
 import { actionOf, metaOf, canExecute, ACTIONS } from "./kinds.js";
 
 export const PHASE = {
@@ -28,7 +29,7 @@ const listeners = new Set();
 
 let state = {
 	phase: PHASE.IDLE,
-	keepTurns: 3,
+	keepTurns: DEFAULT_KEEP_TURNS,
 	files: [],
 	/** 当前选中：ALL 或文件下标 */
 	cur: ALL,

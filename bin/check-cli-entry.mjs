@@ -20,6 +20,7 @@ mkdirSync(join(ROOT, "sessions"), { recursive: true });
 
 // 只拷后端与判定逻辑，不拷前端（判的是 CLI 入口，不是界面）。
 cpSync(join(REPO, "bin", "session-doctor.mjs"), join(ROOT, "bin", "session-doctor.mjs"));
+cpSync(join(REPO, "bin", "session-doctor"), join(ROOT, "bin", "session-doctor"), { recursive: true });
 mkdirSync(join(ROOT, "bin", "lib"), { recursive: true });
 cpSync(join(REPO, "bin", "lib"), join(ROOT, "bin", "lib"), { recursive: true });
 

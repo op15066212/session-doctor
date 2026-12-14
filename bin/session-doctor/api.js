@@ -46,13 +46,14 @@ async function request(path, init) {
 	}
 }
 
+import { DEFAULT_KEEP_TURNS } from "./turns.js";
 export const api = {
 	ping: () => request("/api/ping"),
 
-	scan: (keepTurns = 3) => request("/api/scan?keepTurns=" + encodeURIComponent(keepTurns)),
+	scan: (keepTurns = DEFAULT_KEEP_TURNS) => request("/api/scan?keepTurns=" + encodeURIComponent(keepTurns)),
 
 	/** entries: [{ entry, entry 内块下标, kind }]；只传用户勾的那几条。 */
-	apply: (path, snapshot, entries, keepTurns = 3) => request("/api/apply", {
+	apply: (path, snapshot, entries, keepTurns = DEFAULT_KEEP_TURNS) => request("/api/apply", {
 		method: "POST",
 		headers: { "content-type": "application/json" },
 		body: JSON.stringify({ path, snapshot, entries, keepTurns }),

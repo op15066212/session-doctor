@@ -156,12 +156,12 @@ function makeFixture() {
 		// 那才是 CONTEXT_EDIT 判 dup 的条件。不传就只是 250 条普通消息，聚合那条判据永远拿不到 >200 条同类。
 		push("assistant", [{ type: "thinking", thinking: "思考 " + i + " ".repeat(40) }, { type: "text", text: "正文 " + i }], { input: 5, output: 5, totalTokens: 10 }, { ce: true });
 	}
-	// 2026-12-11 用户要求：所有的检测、所有的修复，都跳过最近 3 个大轮（一条 user 消息算一轮）。
+	// 在旧样本后追加 30 轮，验证默认保护范围。
 	// 上面那 250 条改写账本必须落在保护区之外 —— 否则整批被挡掉，聚合那条判据永远拿不到样本。
-	for (let i = 0; i < 3; i += 1) {
+	for (let i = 0; i < 30; i += 1) {
 		push("user", [{ type: "text", text: "最新第 " + (i + 1) + " 轮" }]);
 		// 每一轮都放一条超长正文：它在旧行为下会被判成 big-text 出现在界面上，
-		// 新行为下「落在最近 3 个大轮内的从一开始就不进候选」—— 界面上必须一个都找不到。
+		// 新行为下「落在最近 30 个大轮内的从一开始就不进候选」—— 界面上必须一个都找不到。
 		push("assistant", [{ type: "text", text: "最近轮正文标记" + i + " " + "近".repeat(12000) }], { input: 5, output: 2, totalTokens: 7 });
 	}
 	return lines.join("\n") + "\n";
@@ -221,7 +221,7 @@ t("扫描完成后按钮可点", res.afterScan.btnDisabled === false, res.afterS
 	const states = res.turns || [];
 	const first = states[0];
 	const expected = [first?.value, "10", "1", "0", first?.value];
-	t("独立存储首次启动默认跳过三轮", first?.saved === null && first.value === "3", JSON.stringify(first));
+	t("独立存储首次启动默认跳过 30 轮", first?.saved === null && first.value === "30", JSON.stringify(first));
 	t("修改轮数后控件、范围文字和存储一致", states.length === expected.length && expected.every((n, i) => {
 		const s = states[i];
 		return s?.value === n && s.scope === (n === "0" ? "检查全部大轮" : "最近 " + n + " 个大轮不检查") &&

@@ -31,7 +31,7 @@ try {
   if (server.reused) throw Error('需要独立测试服务');
   const path = join(DIR, 'proj-a', 'turns.jsonl');
   const rows = [];
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 32; i++) {
     for (const role of ['user', 'assistant']) {
       const id = 'e' + rows.length;
       const parentId = rows.length ? 'e' + (rows.length - 1) : null;
@@ -49,12 +49,12 @@ try {
   const file = await scan('');
   const all = await scan('?keepTurns=0');
   const one = await scan('?keepTurns=1');
-  ok('默认、全量、跳一轮分别扫描 2、5、4 项', [file,all,one].map(f => f.slim.length).join() === '2,5,4');
-  const apply = async entries => (await fetch(base+'apply', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path,snapshot:file.snapshot,entries,keepTurns:3})})).json();
+  ok('默认、全量、跳一轮分别扫描 2、32、31 项', [file,all,one].map(f => f.slim.length).join() === '2,32,31');
+  const apply = async entries => (await fetch(base+'apply', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path,snapshot:file.snapshot,entries})})).json();
   const stale = await apply([all.slim.at(-1)]);
   ok('跳过区选择已失效', stale.stale && readFileSync(path,'utf8') === original);
   const result = await apply(file.slim);
-  ok('只折前两轮，后面三轮原样保留', result.folded === 2 && readFileSync(path,'utf8').endsWith(rows.slice(4).join('\n')+'\n'), result.reason);
+  ok('只折前两轮，后面 30 轮原样保留', result.folded === 2 && readFileSync(path,'utf8').endsWith(rows.slice(4).join('\n')+'\n'), result.reason);
 } finally {
   if (!server.reused) await server.close();
   rmSync(DIR, { recursive: true, force: true });
@@ -62,6 +62,6 @@ try {
   const { findAnomalies } = await import('./lib/session-fix.mjs');
   const recent = { role: 'assistant', get content() { throw Error('检查了跳过区'); } };
   const turn = [{ message: { role: 'user' } }, { message: recent }, { message: recent }];
-  ok('索引前跳过三大轮', findAnomalies([...turn, ...turn, ...turn]).length === 0);
+  ok('索引前跳过 30 个大轮', findAnomalies(Array.from({ length: 30 }, () => turn).flat()).length === 0);
 console.log(fail === 0 ? 'RESULT=PASS' : 'RESULT=FAIL ' + fail);
 process.exit(fail === 0 ? 0 : 1);

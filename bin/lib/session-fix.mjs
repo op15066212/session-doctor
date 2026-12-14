@@ -14,6 +14,7 @@
  *   dup-image     图片：同一会话内 data 完全相同，第 2 份起不产生任何新信息
  *   big-text / big-thinking / big-toolcall  老轮次里的大块：留头尾，中间标「已折叠」
  */
+import { DEFAULT_KEEP_TURNS } from "../session-doctor/turns.js";
 import { constants, createReadStream, writeFileSync, copyFileSync, statSync, lstatSync, readdirSync, rmSync, mkdirSync, mkdtempSync, renameSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { dirname, basename, join } from "node:path";
@@ -82,7 +83,7 @@ export const RELINKABLE = [KIND.BROKEN_LINK, KIND.REPAIRABLE_COMPACTION, KIND.BR
 export const CLEANABLE = [KIND.THINKING_SIGNATURE];
 
 export const DEFAULTS = {
-  keepTurns: 3,     // 最近 N 轮不折叠
+  keepTurns: DEFAULT_KEEP_TURNS,
   minBytes: 10240,   // 折叠门槛
   head: 3000, tail: 800,
   headThink: 1500, tailThink: 400,
