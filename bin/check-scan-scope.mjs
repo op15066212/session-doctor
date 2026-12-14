@@ -6,6 +6,12 @@
 import { mkdirSync, writeFileSync, rmSync, readFileSync, mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { strictEqual } from 'node:assert';
+import { DEFAULT_KEEP_TURNS, savedKeepTurns } from './session-doctor/turns.js';
+for (const raw of [null, '', ' ', '0x0', '0e0', '-1', '1.5', '1001', 'NaN']) {
+  strictEqual(savedKeepTurns(raw), DEFAULT_KEEP_TURNS, '非法设置必须回退：' + raw);
+}
+for (const n of [0, 1, 30, 1000]) strictEqual(savedKeepTurns(String(n)), n);
 
 const DIR = mkdtempSync(join(tmpdir(), "session-doctor-scope-"));
 mkdirSync(join(DIR, 'proj-a', 'subagent-artifacts'), { recursive: true });
