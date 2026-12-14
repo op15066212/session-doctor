@@ -14,7 +14,7 @@
  */
 import { spawn, spawnSync } from "node:child_process";
 import { findElectron } from "./lib/electron-env.mjs";
-import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync, statSync, copyFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync, statSync, copyFileSync } from "node:fs";
 import { dirname, join, basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
@@ -46,8 +46,14 @@ const electron = found.exe;
 // 不放 os.tmpdir()：Windows 上它是 8.3 短路径（C:\Users\150662~1\...），
 // Electron 以它作 app 目录时会 exit -1 且没有任何输出（2026-11-25 实测）。
 // C:/tmp 是这台机器上已验证能跑 electron <dir> 的位置。
-const dir = process.env.SESSION_DOCTOR_E2E_DIR || "C:/tmp/session-doctor-e2e";
-mkdirSync(dir, { recursive: true });
+const parent = process.env.SESSION_DOCTOR_E2E_DIR || "C:/tmp";
+mkdirSync(parent, { recursive: true });
+// 只清理本次创建的子目录，绝不覆盖调用者提供的目录或其他测试的副本。
+const dir = mkdtempSync(join(parent, "session-doctor-e2e-"));
+process.once("exit", () => {
+	try { rmSync(dir, { recursive: true, force: true, maxRetries: 3 }); }
+	catch (err) { console.error("沙箱清理失败：", dir, err.message); process.exitCode = 1; }
+});
 writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "probe", version: "1.0.0", main: "main.cjs" }));
 const probeSrc = readFileSync(PROBE_SRC, "utf8");
 // 生成文件后**先做语法检查**再 spawn：语法坏时 Electron 会弹一个原生错误框
@@ -58,15 +64,14 @@ if (syntax.status !== 0) {
 	process.exit(1);
 }
 writeFileSync(join(dir, "main.cjs"), probeSrc);
-rmSync(join(dir, "out.json"), { force: true });
+
 
 // ── 沙箱：判据在**副本**上跑 ──
 // 复制最小的两个真实会话进临时目录，再让服务只扫这个目录。
 // 这样「执行」是真写盘：能验到备份、结构判据、日志顺序；而用户的真实会话一个字节都没动。
 const sandbox = join(dir, "files");
 const backup = join(dir, "backups");
-rmSync(sandbox, { recursive: true, force: true });
-rmSync(backup, { recursive: true, force: true });
+
 mkdirSync(sandbox, { recursive: true });
 mkdirSync(backup, { recursive: true });
 
@@ -498,5 +503,5 @@ for (const [label, ok, detail] of checks) {
 console.log(failed ? "端到端 " + failed + " 处红（共 " + checks.length + " 条）" : "端到端全过（" + checks.length + " 条）");
 
 if (!server.reused) await server.close();
-// 保留探针目录：红了要能回看 out.json 里每一步的读数（删掉就只能重跑一次）。
+// 诊断结果写到测试输出；不保留含真实会话副本的目录。
 process.exit(failed || code ? 1 : 0);
