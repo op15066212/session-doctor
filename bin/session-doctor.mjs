@@ -157,6 +157,12 @@ function candidateId(anomaly, entries) {
 	const subject = typeof e?.id === "string" ? e.id : "line:" + anomaly.entry;
 	return createHash("sha256").update(subject + "|" + String(anomaly.block ?? "e") + "|" + anomaly.kind).digest("hex").slice(0, 24);
 }
+// 聚合操作只允许处理用户看到的那一批。其他类发生变化不影响这份依据。
+function groupId(list, entries) {
+	const hash = createHash('sha256');
+	for (const a of list) hash.update(JSON.stringify([candidateId(a, entries), a.sig, a.repairCandidateId]));
+	return hash.digest('hex');
+}
 function withCandidateId(anomaly, entries) {
 	return { ...anomaly, anomalyId: candidateId(anomaly, entries) };
 }
@@ -175,12 +181,10 @@ async function scanOne(f, keepTurns = DEFAULTS.keepTurns) {
 		let revision;
 		let stamp = "";
 		try {
-			// 缓存命中就不读文件（毫秒级）：文件没变，结论不会变。
-			const st = statSync(f.path);
-			stamp = cacheStamp(st);
+			revision = sessionFileRevision(f.path);
+			stamp = revision.key;
 			const hit = SCAN_CACHE.get(f.path);
 			if (hit && hit.stamp === stamp + ":" + keepTurns) return hit.result;
-			revision = sessionFileRevision(f.path);
 			data = await readSession(f.path);
 			assertSessionRevision(f.path, revision);
 		} catch (error) {
@@ -197,7 +201,7 @@ async function scanOne(f, keepTurns = DEFAULTS.keepTurns) {
 		 * 为什么（2026-11-26 实测）：某插件给每条 assistant 追加了一条上下文改写账本，
 		 * 单个文件 12.4 万条。逐条返回 = /api/scan 一次吐 15MB JSON，界面列 12 万行，
 		 * 而人真正要做的只有一件事：全清掉。聚合项的 entry = -1（不是合法下标），
-		 * 执行时带 all:true，服务端自己重新判定该类全部 —— 请求体小，语义不变。
+		 * 执行时带成员摘要，服务端重新核对该类全部成员。
 		 */
 		const grouped = new Map();
 		for (const a of raw) {
@@ -212,7 +216,7 @@ async function scanOne(f, keepTurns = DEFAULTS.keepTurns) {
 				bytes: list.reduce((n, a) => n + a.bytes, 0),
 				aggregate: true,
 				why: list[0].why + "（共 " + list.length + " 条，逐条列出没有意义）",
-				anomalyId: candidateId({ entry: -1, block: null, kind }, entries),
+				anomalyId: groupId(list, entries),
 			});
 		}
 		const result = {
@@ -235,21 +239,27 @@ async function scanOne(f, keepTurns = DEFAULTS.keepTurns) {
 		return result;
 }
 
-/** 扫描缓存：文件没变就不重算。
- *
- * 2026-12-11 用户要求：扫描要快到没有感觉。真实库 15 个文件约 900 MB，
- * 全量解析 30 秒以上；mtime+size 没变就没有重算的理由 —— stat 是微秒级，
- * 命中时整轮扫描是毫秒级。pi 追加一个字节就会让这一项失效。
- */
+// 复用写入前的文件版本判据；同大小、同修改时间的文件被替换也必须重扫。
 const SCAN_CACHE = new Map();
-
-/** 整轮响应缓存：文件全都没变时，直接把上次的 JSON 原文发回去。
- * 命中时不再构造 3000 个对象、不再序列化 —— 265MB 的库实测 4.7s → 10ms 级。
- */
-let SCAN_ALL_CACHE = { stamp: "", body: "" };
-
-function cacheStamp(st) {
-	return String(st.mtimeMs) + ":" + String(st.size);
+let latestScan;
+function scanResponse(files, keepTurns) {
+	const stamp = JSON.stringify([keepTurns, files.map(f => {
+		try { return [f.path, sessionFileRevision(f.path).key]; }
+		catch (error) { if (error.code === 'ENOENT') return [f.path, null]; throw error; }
+	})]);
+	if (latestScan?.stamp === stamp) return latestScan.body;
+	const visible = new Set(files.map(f => f.path));
+	for (const key of SCAN_CACHE.keys()) if (!visible.has(key)) SCAN_CACHE.delete(key);
+	// 并发相同请求共享解析，不让旧响应覆盖新请求。不完整扫描和异常不缓存。
+	const request = { stamp, body: scanAll(files, keepTurns).then(rows => {
+		if (rows.length !== files.length && latestScan === request) latestScan = undefined;
+		return JSON.stringify(rows);
+	}).catch(error => {
+		if (latestScan === request) latestScan = undefined;
+		throw error;
+	}) };
+	latestScan = request;
+	return request.body;
 }
 
 async function scanAll(files, keepTurns = DEFAULTS.keepTurns) {
@@ -313,22 +323,13 @@ export function createDoctorServer() {
 			return;
 		}
 		if (url.pathname === "/api/scan") {
-			const t = Date.now();
 			const keepTurns = parseKeepTurns(url.searchParams.get("keepTurns"));
 			const candidates = listFiles();
 			const files = candidates.slice(0, MAX_SESSION_FILES);
 			res.setHeader("X-Session-Omitted", String(candidates.length - files.length));
-			const stamp = files.map(f => {
-				try { return f.path + ":" + cacheStamp(statSync(f.path)); }
-				catch { return f.path + ":-1"; }
-			}).join("|") + ":" + keepTurns;
-			if (stamp !== SCAN_ALL_CACHE.stamp || !SCAN_ALL_CACHE.body) {
-				const scanned = await scanAll(files, keepTurns);
-				SCAN_ALL_CACHE = { stamp, body: JSON.stringify(scanned) };
-				console.log("扫描 " + scanned.length + " 个文件，用时 " + (Date.now() - t) + "ms");
-			}
+			const body = await scanResponse(files, keepTurns);
 			res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
-			res.end(SCAN_ALL_CACHE.body);
+			res.end(body);
 			return;
 		}
 		if (url.pathname === "/api/apply" && req.method === "POST") {
@@ -375,7 +376,15 @@ export function createDoctorServer() {
 			}
 			const resolved = [];
 			for (const item of entriesIn) {
-				if (item.aggregate) { resolved.push(item); continue; }
+				if (item.aggregate) {
+					const group = expanded.filter(a => a.kind === item.kind);
+					if (group.length <= SAME_KIND_CAP || item.anomalyId !== groupId(group, entries)) {
+						json(200, { ok: false, stale: true, reason: '整组成员已变化，未写盘，请重新扫描后再选择' });
+						return;
+					}
+					resolved.push(item);
+					continue;
+				}
 				let hit = currentById.get(item.anomalyId);
 				if (item.sig && hit?.sig !== item.sig) hit = bySig.get(item.sig);
 				if (!hit || hit.kind !== item.kind || (item.repairCandidateId && item.repairCandidateId !== hit.repairCandidateId)) {

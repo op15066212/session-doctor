@@ -97,6 +97,7 @@ function App({ state, ui }) {
 async function changeKeepTurns(event) {
 	const value = event.currentTarget.valueAsNumber;
 	if (!Number.isSafeInteger(value) || value < 0 || value > 1000) { event.currentTarget.value = String(getState().keepTurns); return; }
+	if (value === getState().keepTurns) return;
 	try { localStorage.setItem("sd.keepTurns", String(value)); } catch {}
 	setState({ keepTurns: value, picks: new Set(), files: [] });
 	await scan();

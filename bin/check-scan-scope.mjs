@@ -3,7 +3,7 @@
 // 服务的真实事故（2026-11-26）：subagent-artifacts/*_transcript.jsonl 被当成会话扫进来，
 // 报出「思考签名」，执行时 applyClean 按 id 找不到目标（cleaned=0），删除那一步却按下标删了它 ——
 // 结构判据因此变红、拒绝写盘；界面显示「清签名条数 32 → 0，清 0」，人看不懂为什么。
-import { mkdirSync, writeFileSync, rmSync, readFileSync, mkdtempSync } from 'node:fs';
+import { renameSync, utimesSync, mkdirSync, writeFileSync, rmSync, readFileSync, mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { strictEqual } from 'node:assert';
@@ -52,11 +52,24 @@ try {
     const files = await (await fetch(base + 'scan' + query)).json();
     return files.find(f => f.name === 'turns.jsonl');
   }
-  const file = await scan('');
+  const fixed = new Date(1700000000000);
+  utimesSync(path, fixed, fixed);
+  const [file, parallel] = await Promise.all([scan(''),scan('')]);
+  strictEqual(file.snapshot, parallel.snapshot);
+  const swap = text => {
+    writeFileSync(path+'.tmp', text);
+    utimesSync(path+'.tmp', fixed, fixed);
+    renameSync(path+'.tmp', path);
+  };
+  swap(original.replace('答0','新0'));
+  ok('同长度同时间替换仍会重扫',JSON.stringify((await scan('')).snapshot)!==JSON.stringify(file.snapshot));
+  swap(original);
   const all = await scan('?keepTurns=0');
   const one = await scan('?keepTurns=1');
   ok('默认、全量、跳一轮分别扫描 2、32、31 项', [file,all,one].map(f => f.slim.length).join() === '2,32,31');
   const apply = async entries => (await fetch(base+'apply', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path,snapshot:file.snapshot,entries})})).json();
+  const fake = await apply([{aggregate:true, kind:file.slim[0].kind, anomalyId:'old-group'}]);
+  ok('失效的整组选择不能扩展到新成员',fake.stale && readFileSync(path,'utf8')===original);
   const stale = await apply([all.slim.at(-1)]);
   ok('跳过区选择已失效', stale.stale && readFileSync(path,'utf8') === original);
   const result = await apply(file.slim);
