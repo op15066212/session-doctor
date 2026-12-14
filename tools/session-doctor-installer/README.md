@@ -2,6 +2,10 @@
 
 仅面向需要制作安装程序的维护者。只想运行软件，请看[使用说明](../../README.md)。
 
+## 核对版本和图标
+
+构建脚本从根目录的 `package.json` 读取版本。安装后核对标题栏和左上角显示的版本。程序、安装器和卸载器共用 [桌面图标](../session-doctor-desktop/icon.ico)。更换图标后重新构建，分别检查安装包和安装后的程序。当前构建关闭了可执行文件签名，图标和版本号不能证明发布者身份。
+
 ## 准备环境
 
 在 Windows x64 上准备 Node.js、npm 和完整 Electron 发行目录。目录至少需要包含可运行的 electron.exe、version 及 Electron 运行时资源。找不到运行时时，把环境变量 `SESSION_DOCTOR_ELECTRON_DIST` 指向该目录，而不是可执行文件。
