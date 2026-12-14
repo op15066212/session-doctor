@@ -45,7 +45,7 @@ window.addEventListener("resize", () => {
 const html = htm.bind(h);
 
 /** 只为确认框与日志留的局部状态（不进 store：它们是瞬时 UI，不是数据）。 */
-let ui = { asking: false, log: ["就绪。点右上角「重新扫描」开始。"] };
+let ui = { asking: false, log: ["本地检查 · 仅在确认执行后修改会话文件。"] };
 function setUi(patch) {
 	ui = { ...ui, ...patch };
 	repaint();

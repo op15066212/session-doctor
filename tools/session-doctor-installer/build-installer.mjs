@@ -45,8 +45,8 @@ await builder.build({ projectDir: APP, publish: "never", targets: builder.Platfo
   asar: false, npmRebuild: false, electronLanguages: ["zh-CN", "en-US", "zh-TW"],
   directories: { output: DIST }, files: ["main.mjs", "icon.png", "icon.ico", "bin/**/*"],
   artifactName: "SessionDoctor-" + pkg.version + "-setup.exe",
-  win: { icon: path.join(APP, "icon.ico"), signAndEditExecutable: false },
-  nsis: { oneClick: false, perMachine: false, allowElevation: false, allowToChangeInstallationDirectory: true,
+  win: { icon: path.join(APP, "icon.ico"), signExecutable: false },
+  nsis: { installerIcon: path.join(APP, "icon.ico"), uninstallerIcon: path.join(APP, "icon.ico"), oneClick: false, perMachine: false, allowElevation: false, allowToChangeInstallationDirectory: true,
     createDesktopShortcut: true, createStartMenuShortcut: true, shortcutName: "会话医生", runAfterFinish: false }
 } });
 const installer = path.join(DIST, "SessionDoctor-" + pkg.version + "-setup.exe");

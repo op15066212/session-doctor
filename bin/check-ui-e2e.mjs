@@ -256,6 +256,8 @@ t("拖动后尺寸写进 CSS 变量并记住",
   res.afterDrag.sideW !== null && res.afterDrag.logH !== null && res.afterDrag.remembered === true,
   "侧栏 " + res.afterDrag.sideW + " 日志 " + res.afterDrag.logH + " 记住 " + res.afterDrag.remembered);
 t("顶栏文件数已填", res.afterScan.nFiles !== null && res.afterScan.nFiles !== "—", res.afterScan.nFiles);
+const expectedVersion = "v" + JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
+t("标题和版本徽标与安装清单一致", res.afterScan.version === expectedVersion && res.afterScan.pageTitle.endsWith(expectedVersion), res.afterScan.pageTitle);
 t("顶栏异常数已填", res.afterScan.nAnom !== null && res.afterScan.nAnom !== "—", res.afterScan.nAnom);
 
 // ── 左侧 ──

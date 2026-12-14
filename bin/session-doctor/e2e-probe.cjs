@@ -75,6 +75,7 @@ app.whenReady().then(async () => {
 			stamp: q('#scanStamp') ? q('#scanStamp').textContent : null,
 			note: q('#scanState') ? q('#scanState').textContent : null,
 			nFiles: q('#nFiles') ? q('#nFiles').textContent : null,
+			version: q('#appVersion')?.textContent, pageTitle: document.title,
 			nAnom: q('#nAnom') ? q('#nAnom').textContent : null,
 			nPick: q('#nPick') ? q('#nPick').textContent : null,
 			nSave: q('#nSave') ? q('#nSave').textContent : null,

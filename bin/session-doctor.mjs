@@ -83,6 +83,7 @@ const NO_OPEN = args.includes("--no-open");
 const BACKUP_ROOT = pickArg("backup", process.env.SESSION_DOCTOR_BACKUP || join(PI_HOME, ".session-backups"));
 /** 前端目录：结构与样式与逻辑全在这里，后端只服务文件 + 三个 API（前后端分离）。 */
 const UI_DIR = fileURLToPath(new URL("./session-doctor/", import.meta.url));
+const APP_VERSION = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 const MIME = {
 	".html": "text/html; charset=utf-8",
 	".css": "text/css; charset=utf-8",
@@ -303,7 +304,7 @@ export function createDoctorServer() {
 				// 本地工具，改了文件刷新就要看到；不缓存省掉「改了没生效」的排查。
 				"cache-control": "no-store",
 			});
-			res.end(readFileSync(full));
+			res.end(rel === "index.html" ? readFileSync(full, "utf8").replaceAll("__APP_VERSION__", APP_VERSION) : readFileSync(full));
 			return;
 		}
 		// 探活：第二次双击靠它判断「已经在跑的那一个」。故意不读盘、不扫描，毫秒级。

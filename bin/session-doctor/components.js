@@ -29,13 +29,13 @@ export function TopBar({ state, onScan, onKeepTurns }) {
 		<header class="top">
 			<span class="mark" aria-hidden="true">D</span>
 			<div class="titles">
-				<h1>会话医生</h1>
-				<p class="sub">按体积从大到小，最多扫描 500 份会话 · 写入前整份备份</p>
+				<h1>会话医生 <span id="appVersion">v${document.querySelector('meta[name="app-version"]').content}</span></h1>
+				<p class="sub">本地扫描 · 最多 500 份会话 · 修改前自动备份</p>
 			</div>
 			<div class="spacer"></div>
 			<label class="skip-turns" for="skipTurns">跳过最近
 				<input id="skipTurns" type="number" min="0" max="1000" step="1" value=${state.keepTurns}
-					disabled=${busy} onChange=${onKeepTurns} style="width:5em;margin:0 .4em" />个大轮
+					disabled=${busy} onChange=${onKeepTurns}  />个大轮
 				<span id="skipScope" class="skip-scope" aria-live="polite">${state.keepTurns > 0 ? "最近 " + state.keepTurns + " 个大轮不检查" : "检查全部大轮"}</span>
 			</label>
 			<button id="btnScan" class="btn primary" disabled=${busy} onClick=${onScan}>
@@ -79,7 +79,7 @@ export function WarnBar({ state }) {
 export function StatusBar({ state }) {
 	const t = totals(state);
 	const p = picked(state);
-	const scanned = state.files.length > 0;
+	const scanned = Boolean(state.stamp);
 	const busy = state.phase === PHASE.SCAN || state.phase === PHASE.APPLY;
 	const dotClass = "dot" + (busy ? " busy" : state.phase === PHASE.ERROR ? " err" : state.phase === PHASE.IDLE && state.stamp ? " ok" : "");
 	const stamp = state.stamp ? state.stamp + (state.durationMs ? " · " + (state.durationMs / 1000).toFixed(1) + "s" : "") : "";
@@ -103,6 +103,16 @@ export function StatusBar({ state }) {
 }
 
 /* ── 左侧卡片 ──────────────────────────────────── */
+// Pi 文件名使用 UTC 时间，列表显示本地时间，完整名称保留在悬停提示。
+function sessionLabel(name) {
+	const parts = /^(\d{4}-\d\d-\d\dT\d\d)-(\d\d)-(\d\d)(?:-\d+)?Z/.exec(name);
+	if (!parts) return shortName(name);
+	const date = new Date(parts[1] + ":" + parts[2] + ":" + parts[3] + "Z");
+	return Number.isNaN(+date) ? shortName(name) : date.toLocaleString("zh-CN", {
+		year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+	});
+}
+
 function Card({ cls, name, title, size, proj, projTitle, meta, onClick }) {
 	return html`
 		<div class=${cls} onClick=${onClick}>
@@ -117,6 +127,7 @@ function Card({ cls, name, title, size, proj, projTitle, meta, onClick }) {
 
 export function Sidebar({ state, onSelect }) {
 	if (!state.files.length) {
+		if (state.phase === PHASE.SCAN || !state.stamp) return html`<aside class="sidebar"><div class="empty">${state.phase === PHASE.ERROR ? "等候重新连接" : "正在读取会话列表…"}</div></aside>`;
 		return html`<aside class="sidebar">
 			<div class="empty"><div class="ico">◍</div><div>没有找到会话文件</div>
 			<div class="hint">检查 --dir 指的目录是否存在</div></div>
@@ -145,7 +156,7 @@ export function Sidebar({ state, onSelect }) {
 					const ft = fileTotals(f);
 					return html`<${Card}
 						cls=${"card" + (state.cur === i ? " sel" : "")}
-						name=${shortName(f.name)} title=${f.name}
+						name=${sessionLabel(f.name)} title=${f.name}
 						size=${f.sizeMB + " MB"}
 						proj=${shortProject(f.project)} projTitle=${f.project}
 						meta=${[
@@ -155,7 +166,7 @@ export function Sidebar({ state, onSelect }) {
 							ft.foldable ? ["可折 " + ft.foldable, "warn"] : null,
 							ft.relink ? ["可接 " + ft.relink, "info"] : null,
 							ft.clean ? ["可清 " + ft.clean, "info"] : null,
-							ft.anomalies === 0 ? ["干净", "good"] : null,
+							ft.anomalies === 0 ? ["正常", "good"] : null,
 							["省 " + fmtMB(ft.bytes), ""],
 						]}
 						onClick=${() => onSelect(i)} />`
@@ -184,7 +195,7 @@ export function Toolbar({ state, onToggleAll, onToggleActions, onToggleKind, onA
 	// 全部选择项都是复选框：全选 / 按动作 / 按类。执行仍是按钮（那是动作，不是选择）。
 	// 面板是 grid-template-rows: auto 1fr，所以这两行必须包在同一个 .toolbars 里占一行。
 	return html`
-		<div class="toolbars">
+		<div class=${!allCount && !p.n ? "toolbars inactive" : "toolbars"}>
 
 
 			<div class="toolbar kinds">
@@ -303,10 +314,22 @@ export function RowList({ state, onToggle }) {
 	useEffect(() => { if (parentRef.current) parentRef.current.scrollTop = 0; }, [state.cur]);
 
 	if (!flat.length) {
+		const busy = state.phase === PHASE.SCAN || state.phase === PHASE.APPLY;
+		const file = wide ? null : state.files[state.cur];
+		const files = file ? [file] : state.files;
+		const ok = !busy && state.phase === PHASE.IDLE && state.stamp && files.length > 0;
+		const heading = busy ? (state.phase === PHASE.SCAN ? "正在扫描会话" : "正在处理")
+			: state.phase === PHASE.ERROR ? "检查未完成" : ok ? "本次检查范围内未发现异常" : "暂无扫描结果";
 		return html`<div class="vwrap" ref=${parentRef}>
-			<div class="empty">
-				<div class="ico">✓</div>
-				<div>本次检查范围内未发现异常</div>
+			<div class="empty overview" role="status">
+				<div class=${ok ? "seal valid" : "seal"} aria-hidden="true">${ok ? "✓" : busy ? "…" : "—"}</div>
+				<h2>${heading}</h2>
+				<p>${ok ? (wide ? "所有已扫描的会话均无需修复。" : "当前会话无需修复。") : busy ? state.progress?.note : "请重新扫描或检查会话目录。"}</p>
+				${ok && html`<dl class="report">
+					<div><dt>检查范围</dt><dd>${files.length} 份会话</dd></div>
+					<div><dt>记录总数</dt><dd>${files.reduce((sum, f) => sum + Number(f.entries || 0), 0).toLocaleString("zh-CN")} 条</dd></div>
+					<div><dt>每份跳过</dt><dd>${state.keepTurns ? state.keepTurns + " 轮" : "不跳过"}</dd></div>
+				</dl>`}
 			</div>
 		</div>`;
 	}

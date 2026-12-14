@@ -18,7 +18,8 @@ rmSync(ROOT, { recursive: true, force: true });
 mkdirSync(join(ROOT, "bin"), { recursive: true });
 mkdirSync(join(ROOT, "sessions"), { recursive: true });
 
-// 只拷后端与判定逻辑，不拷前端（判的是 CLI 入口，不是界面）。
+// 与安装包保持同一目录结构：版本号只从根清单读取。
+cpSync(join(REPO, "package.json"), join(ROOT, "package.json"));
 cpSync(join(REPO, "bin", "session-doctor.mjs"), join(ROOT, "bin", "session-doctor.mjs"));
 cpSync(join(REPO, "bin", "session-doctor"), join(ROOT, "bin", "session-doctor"), { recursive: true });
 mkdirSync(join(ROOT, "bin", "lib"), { recursive: true });
