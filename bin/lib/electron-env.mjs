@@ -2,7 +2,7 @@
  * Electron 运行时的探测与判别 —— 唯一一处。
  *
  * 为什么要独立成模块：check-ui-e2e.mjs 用它启动探针，check-electron-env.mjs 用它验证
- * 「环境探测本身」是否正确。两份各写一遍时，判据验的是副本，不是跑的那份（Ax5）。
+ * 「环境探测本身」是否正确。两份各写一遍时，判据验的是副本，不是跑的那份。
  *
  * 两个必须区分的东西：
  *   1. Electron 运行时（node_modules/electron/dist/electron.exe）—— 可以跑任意 app 目录
@@ -17,7 +17,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
 // 本仓根：vendor 候选要相对仓库推导，不能写成 ~/.pi/agent/projects/... —— 那是猜出来的路径，
-// 2026-12-06 复核发现本机并不存在该目录（Ax12：没查盘就写路径）。
+// 2026-12-06 复核发现本机并不存在该目录。
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 /** 可执行文件旁边是否带自己的 app 负载（resources/app.asar 或 resources/app）。 */

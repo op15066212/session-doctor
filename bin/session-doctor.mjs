@@ -354,7 +354,7 @@ export function createDoctorServer() {
 			const before = measure(sourceLines);
 			// 聚合项（entry=-1、aggregate=true）：服务端自己重新判定该类**全部**条目。
 			// 为什么不做成「界面传 12 万个下标」：那既超过请求体上限，又把判定复制到界面上 ——
-			// 判定只能有一处（Ax5）。这里复用的是同一个 findAnomalies。
+			// 判定只能有一处。这里复用的是同一个 findAnomalies。
 			const entriesIn = Array.isArray(body.entries) ? body.entries : [];
 			const aggKinds = new Set(entriesIn.filter((a) => a.aggregate).map((a) => a.kind));
 			const strict = findAnomalies(entries, { keepTurns });
