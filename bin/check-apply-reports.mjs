@@ -9,6 +9,14 @@ import { canExecute } from "./session-doctor/kinds.js";
 
 let fail = 0;
 const ok = (name, cond, detail = "") => { console.log((cond ? "OK   " : "FAIL ") + name + (detail ? "  [" + detail + "]" : "")); if (!cond) fail += 1; };
+import { afterApplyScan, PHASE } from './session-doctor/store.js';
+const scanError = { phase: PHASE.ERROR, error: '扫描失败', warn: '' };
+const kept = { ...scanError, ...afterApplyScan(scanError, 1) };
+ok('执行有缺口也不得覆盖复扫失败', kept.phase === PHASE.ERROR && kept.error === scanError.error);
+const limited = { phase: PHASE.IDLE, warn: '还有 2 份未扫描' };
+const merged = afterApplyScan(limited, 1, ["部分操作未完成"]).warn;
+ok('同时提示范围限制与部分失败', merged.includes(limited.warn) && merged.includes('1 项') && merged.includes('部分操作未完成') && !merged.includes('拒绝写盘') && !merged.includes('其余已完成'));
+ok('没有失败不改复扫结果', !Object.keys(afterApplyScan(limited, 0)).length);
 
 const noCandidateCompaction = { kind: "broken-compaction", repairCandidateId: null };
 const ordinaryBrokenLink = { kind: "broken-link" };

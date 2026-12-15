@@ -22,6 +22,13 @@ export const PHASE = {
 	ERROR: "error",
 };
 
+// 执行和复扫是独立结果。不能用执行摘要覆盖复扫失败或范围限制。
+export function afterApplyScan(state, failed, issues = ["执行结果待核对"]) {
+	if (!failed || state.phase !== PHASE.IDLE) return {};
+	const issue = failed + " 项存在问题：" + [...issues].join("、") + "。具体原因见日志。";
+	return { warn: [state.warn, issue].filter(Boolean).join(" ") };
+}
+
 /** 「全部会话」伪文件的索引。真实文件从 0 开始，-1 不会撞。 */
 export const ALL = -1;
 

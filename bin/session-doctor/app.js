@@ -8,7 +8,7 @@ import { h, render } from "./vendor/preact.mjs";
 import htm from "./vendor/htm.mjs";
 import { savedKeepTurns } from "./turns.js";
 import { api } from "./api.js";
-import { PHASE, ALL, getState, totals, setState, subscribe, togglePick, toggleAll, toggleActions, toggleKind, groupPicks, unavailablePicks } from "./store.js";
+import { afterApplyScan, PHASE, ALL, getState, totals, setState, subscribe, togglePick, toggleAll, toggleActions, toggleKind, groupPicks, unavailablePicks } from "./store.js";
 import { fmtClock } from "./format.js";
 import { TopBar, ErrorBar, WarnBar, StatusBar, Sidebar, Toolbar, RowList, LogPanel, Splitter, ConfirmDialog } from "./components.js";
 
@@ -209,9 +209,11 @@ async function doApply() {
 		setState({ phase: PHASE.APPLY, error: "", progress: { done: 0, total: groups.length, note: "准备执行…" } });
 		const lines = [];
 		let failed = 0;
+		const issues = new Set();
 
 		if (skipped.length) {
-			failed += 1;
+			failed += skipped.length;
+			issues.add("缺少可靠修复来源，已跳过");
 			for (const { file, anomaly } of skipped) lines.push('<span class="no">✕ 跳过，无法安全修复</span>  ' + file.slice(0, 30) + '  ' + (anomaly.why || "没有可验证的修复来源"));
 		}
 		for (const [i, g] of groups.entries()) {
@@ -222,6 +224,7 @@ async function doApply() {
 			const res = await api.apply(g.path, g.snapshot, g.entries, keepTurns);
 			if (!res.ok) {
 				failed += 1;
+				issues.add("执行结果待核对");
 			const why = res.error || "服务没给原因（这条本身是缺陷：失败必须说出为什么）";
 			lines.push('<span class="no">✕ 失败</span>  ' + g.name.slice(0, 30) + "  " + why);
 				continue;
@@ -240,6 +243,7 @@ async function doApply() {
 				const outcome = bits.length ? bits.join(" · ") : "无变化";
 				if (r.partial) {
 					failed += 1;
+					issues.add("部分操作未完成");
 					const reasons = (r.relinkSkipReasons || []).map((x) => "entry " + x.entry + "：" + x.reason).join("；");
 					lines.push('<span class="no">✕ 部分失败</span>  ' + g.name.slice(0, 30) + "  " + outcome + "；" + (reasons || "部分断链未修复"));
 				} else {
@@ -253,6 +257,7 @@ async function doApply() {
 			} else {
 				failed += 1;
 			const red = (r.checks || []).filter((c) => !c[1]).map((c) => c[0] + ":" + c[2]).join("   ");
+			issues.add("拒绝写盘");
 			const why = (r.reason || "") + (red ? "\n      " + red : "");
 			lines.push('<span class="no">✕ 拒绝</span>  ' + g.name.slice(0, 30) + "  " +
 				(why.trim() || "未给出原因（这条本身是缺陷：拒绝必须说出哪条判据红了）"));
@@ -265,10 +270,7 @@ async function doApply() {
 		pushLog(lines);
 		await runScan({ append: true });
 
-		if (failed) {
-			// 部分文件被结构判据挡住 ≠ 连不上服务。停在 idle + warn：连接是好的，只是有几份没写。
-			setState({ phase: PHASE.IDLE, warn: failed + " 个文件被拒绝写盘，其余已完成。原因见下方日志。", progress: null });
-		}
+		if (failed) setState(afterApplyScan(getState(), failed, issues));
 	} finally {
 		applying = false;
 	}
