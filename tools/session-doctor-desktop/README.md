@@ -16,6 +16,8 @@ node tools/session-doctor-desktop/launch.mjs
 
 先运行 `node tools/session-doctor-desktop/setup-electron.mjs --check` 查看可用的 Electron。已有完整发行目录时，运行 `node tools/session-doctor-desktop/setup-electron.mjs --from "./electron/dist"`，把示例路径换成实际位置。它创建目录连接，不会下载运行时。也可以用环境变量 `SESSION_DOCTOR_ELECTRON` 指定可执行文件。
 
+启动器、设置工具与界面检查共用运行时探测。显式指定的路径无效或指向打包应用时会报错，不静默改用其他运行时。可用 --check 和 --from 组合预览。已绑定其他目录时不会替换；换机或移动发行目录后，先核对链接目标，只移除旧链接，不删除目标目录。
+
 ## 常见问题
 
 - **打开的是旧目录**：同一端口可能已有服务。先核对目录，关闭旧实例，或按首页示例用另一端口启动浏览器服务。

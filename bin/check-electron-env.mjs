@@ -7,7 +7,8 @@
  * 后者更贵：页面照跑、探针一行不执行、out.json 永不出现（2026-12-06 实测）。
  * 这条判据把两种情形与判别函数本身钉住，坏样本在临时目录里造，不依赖本机装了什么。
  */
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from "node:fs";
+import { copyFileSync, realpathSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { isBundledApp, findElectron } from "./lib/electron-env.mjs";
@@ -43,6 +44,27 @@ try {
 	// 环境变量指向不存在的文件：不许静默回退到别的运行时（那会让人以为配置生效了）
 	const r2 = findElectron(path.join(tmp, "nope", exeName));
 	t("指向不存在的文件时报原因", r2.exe === null && /不存在/.test(String(r2.reason)), r2.reason || "");
+	// 用离线假发行目录验证绑定行为；不启动窗口，不接触当前 vendor。
+	const project = path.join(tmp, "fixture");
+	const desktop = path.join(project, "tools", "session-doctor-desktop");
+	const setup = path.join(desktop, "setup-electron.mjs");
+	const link = path.join(desktop, "vendor", "electron");
+	mkdirSync(desktop, { recursive: true });
+	mkdirSync(path.join(project, "bin", "lib"), { recursive: true });
+	copyFileSync(new URL("../tools/session-doctor-desktop/setup-electron.mjs", import.meta.url), setup);
+	copyFileSync(new URL("./lib/electron-env.mjs", import.meta.url), path.join(project, "bin", "lib", "electron-env.mjs"));
+	const run = (...args) => spawnSync(process.execPath, [setup, ...args], {
+		env: { ...process.env, SESSION_DOCTOR_ELECTRON: "" }, timeout: 15000, encoding: "utf8",
+	}).status;
+	t("预览不建链接", run("--check", "--from", plainDir) === 0 && !existsSync(link));
+	t("拒绝打包应用", run("--from", bundledDir) === 1 && !existsSync(link));
+	t("参数缺失不回退", run("--from") === 1 && !existsSync(link));
+	t("接入后自动探测同一来源", run("--from", path.join(plainDir, exeName)) === 0 && run("--check") === 0 && realpathSync.native(link) === realpathSync.native(plainDir));
+	t("显式错路不回退", run("--check", "--from", path.join(tmp, "absent")) === 1);
+	const other = path.join(tmp, "other");
+	mkdirSync(other);
+	writeFileSync(path.join(other, exeName), "");
+	t("不替换已有绑定", run("--from", other) === 1 && realpathSync.native(link) === realpathSync.native(plainDir));
 } finally {
 	rmSync(tmp, { recursive: true, force: true });
 }

@@ -7,13 +7,10 @@
  *   node gate.mjs           全部跑
  *   node gate.mjs --fast    跳过 check-ui-e2e（它要起真实 Electron，约 10 秒）
  *   node gate.mjs --list    只列判据
- *   node gate.mjs --selftest 造三个假判据（rc=0/1/2），验分类对不对
+ *   node gate.mjs --selftest 退出码和并发参数反例
  *
- * 退出码：0 有绿且无红；1 有红；2 全部跳过（这台机器缺环境，不能报绿）。
- *
- * 2026-11-27 修的报告口径（组 2 指出）：判据的退出码早就分开了（环境缺失 2、失败 1），
- * 但报告把两者一起写成「红」，于是没装 Electron 的机器上永远是「9 绿 1 红」——
- * 人读到「红」，以为是代码坏。报告与退出码必须同一套口径。
+ * 退出码：0 至少一项通过且无失败；1 有失败；2 全部跳过或未发现检查。
+ * 只有显式返回 2 和 --fast 主动省略的项目算跳过。
  */
 import { readdirSync } from "node:fs";
 import { join, dirname } from "node:path";
@@ -31,13 +28,23 @@ const SLOW = new Set(["check-ui-e2e.mjs"]);
 // 要起真实 Electron、解安装包的判据和别的判据抢 CPU 时会假红，必须独占跑。
 const EXCLUSIVE = new Set(["check-skip-coverage.mjs", "check-ui-e2e.mjs", "check-installer.mjs", "check-installed-app.mjs"]);
 
+function exitKind(rc) {
+	if (rc === 0) return "green";
+	return rc === 2 ? "skip" : "red";
+}
 
-/** 分类只看退出码：0 绿、1 红、2 及未知 跳过（环境缺失或对端没说清）。 */
+/** 只有明确约定的 2 表示环境缺失。异常退出和未知返回值必须报错。 */
 export function classify(results) {
-	const green = results.filter((r) => r.rc === 0);
-	const red = results.filter((r) => r.rc === 1 || r.rc === null || r.rc === undefined);
-	const skip = results.filter((r) => r.rc === 2 || (r.rc !== 0 && r.rc !== 1 && r.rc !== null && r.rc !== undefined));
-	return { green, red, skip, rc: red.length ? 1 : green.length ? 0 : 2 };
+	const groups = { green: [], red: [], skip: [] };
+	for (const result of results) groups[exitKind(result.rc)].push(result);
+	if (groups.red.length) return { ...groups, rc: 1 };
+	const rc = groups.green.length ? 0 : 2;
+	return { ...groups, rc };
+}
+
+function concurrency(value) {
+	const n = Number(value);
+	return Number.isSafeInteger(n) && n > 0 ? n : 2;
 }
 
 if (argv.includes("--selftest")) {
@@ -53,7 +60,10 @@ if (argv.includes("--selftest")) {
 		["有红时整体 rc=1", a.rc === 1],
 		["只有绿 → rc=0", classify([{ rc: 0 }]).rc === 0],
 		["全跳过 → rc=2（不能报绿）", classify([{ rc: 2 }, { rc: 2 }]).rc === 2],
-		["进程崩了（rc=null）算红不算跳过", classify([{ rc: null }]).red.length === 1]
+		["进程崩了（rc=null）算红不算跳过", classify([{ rc: null }]).red.length === 1],
+		["未知退出码不得被其他成功掩盖", classify([{rc: 0}, {rc: 3}]).rc === 1],
+		["非法并发度回退为 2", ["bad", "1.5", "0", "-2", "Infinity"].every(v => concurrency(v) === 2)],
+		["有效并发度不改变", concurrency("1") === 1 && concurrency("3") === 3]
 	];
 	let bad = 0;
 	for (const [name, ok] of cases) {
@@ -74,56 +84,44 @@ if (listOnly) {
 }
 
 const results = [];
-// 有界并发：判据之间互不依赖，串行跑等于把总时长加成一条线。
-// 并发度 3 是这台机器的折中——再高会和正在跑的前台进程抢 CPU。
-const CONCURRENCY = Math.max(1, Number(process.env.GATE_CONCURRENCY || 2));
+const limit = concurrency(process.env.GATE_CONCURRENCY);
 
-const runOne = (f) => new Promise((resolve) => {
-	const t0 = Date.now();
-	const p = spawn(process.execPath, [join(BIN, f)], { stdio: ["ignore", "pipe", "pipe"] });
-	let out = "";
-	p.stdout.on("data", (d) => { out += d; });
-	p.stderr.on("data", (d) => { out += d; });
-	p.on("close", (code) => resolve({ name: f, rc: code, out, secs: ((Date.now() - t0) / 1000).toFixed(1) }));
-});
-
-const queue = [];
-for (const f of checks) {
-	if (fast && SLOW.has(f)) {
-		results.push({ name: f, rc: 2, skipped: true });
-		console.log("skip  " + f);
-		continue;
-	}
-	queue.push(f);
-}
-const exclusive = queue.filter((f) => EXCLUSIVE.has(f));
-const parallel = queue.filter((f) => !EXCLUSIVE.has(f));
-for (let i = 0; i < parallel.length; i += CONCURRENCY) {
-	const batch = await Promise.all(parallel.slice(i, i + CONCURRENCY).map(runOne));
-	for (const r of batch) {
-		results.push({ name: r.name, rc: r.rc });
-		const mark = r.rc === 0 ? "ok   " : r.rc === 2 ? "env? " : "RED  ";
-		console.log(mark + r.name + "  " + r.secs + "s");
-		if (r.rc !== 0) {
-			console.log(r.out.split("\n").slice(0, 25).map((l) => "      " + l).join("\n"));
-		}
-	}
+function runOne(name) {
+	return new Promise((resolve) => {
+		const t0 = Date.now();
+		const p = spawn(process.execPath, [join(BIN, name)], { stdio: ["ignore", "pipe", "pipe"] });
+		let out = "";
+		p.stdout?.on("data", (d) => { out += d; });
+		p.stderr?.on("data", (d) => { out += d; });
+		p.once("error", (err) => { out += err.message; });
+		p.once("close", (rc) => resolve({ name, rc, out, secs: ((Date.now() - t0) / 1000).toFixed(1) }));
+	});
 }
 
-// 起真实 Electron 的判据独占跑：它和别的判据抢 CPU 时会假红。
-for (const f of exclusive) {
-	const r = await runOne(f);
-	results.push({ name: r.name, rc: r.rc });
-	const mark = r.rc === 0 ? "ok   " : r.rc === 2 ? "env? " : "RED  ";
-	console.log(mark + r.name + "  " + r.secs + "s");
-	if (r.rc !== 0) {
-		console.log(r.out.split("\n").slice(0, 25).map((l) => "      " + l).join("\n"));
-	}
+function report({ name, rc, out, secs }) {
+	results.push({ name, rc });
+	const mark = { green: "ok   ", skip: "env? ", red: "RED  " }[exitKind(rc)];
+	console.log(mark + name + "  " + secs + "s  rc=" + rc);
+	if (rc !== 0) console.log(out.split("\n").slice(0, 25).map((l) => "      " + l).join("\n"));
 }
+
+const parallel = [], exclusive = [];
+for (const name of checks) {
+	if (fast && SLOW.has(name)) {
+		results.push({ name, rc: 2, skipped: true });
+		console.log("skip  " + name + "  (--fast)");
+	} else if (EXCLUSIVE.has(name)) exclusive.push(name);
+	else parallel.push(name);
+}
+for (let i = 0; i < parallel.length; i += limit) {
+	const batch = await Promise.all(parallel.slice(i, i + limit).map(runOne));
+	batch.forEach(report);
+}
+for (const name of exclusive) report(await runOne(name));
 
 const { green, red, skip, rc } = classify(results);
 console.log("");
-console.log(results.length + " 条判据：绿 " + green.length + " / 红 " + red.length + " / 跳过 " + skip.length + "（环境缺失）");
+console.log(results.length + " 条判据：绿 " + green.length + " / 红 " + red.length + " / 跳过 " + skip.length);
 if (red.length) console.log("红：" + red.map((r) => r.name).join(", "));
-if (skip.length) console.log("跳过：" + skip.map((r) => r.name).join(", ") + " —— 没验：缺环境（要 Electron）或缺活数据快照。不代表代码坏，但也不算绿");
+if (skip.length) console.log("跳过：" + skip.map((r) => r.name + (r.skipped ? " (--fast)" : " (rc=2)")).join(", "));
 process.exit(rc);
