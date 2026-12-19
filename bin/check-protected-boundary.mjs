@@ -102,6 +102,60 @@ try {
     assert.equal(applyRemoval(scope.map(e => JSON.stringify(e)), scope, [picks[0]], list.slice(5)).removed,0);
   }
   console.log('PASS 压缩链悬空编辑删除、复扫与重放；保护锚点、跨轮引用和仍存在的目标');
+  // 受保护的消息指向编辑，编辑又以旧助手为目标。不能仅检查直接引用。
+  const protectedChain = [
+    {type:'message',id:'lead',parentId:null,message:{role:'assistant',content:[{type:'text',text:'ok'}]}},
+    {type:'message',id:'call',parentId:'lead',message:{role:'assistant',content:[{type:'toolCall',id:'lost'}]}},
+    {type:'context_edit',id:'hide',parentId:'call',targetId:'call',replacement:null},
+    ...Array.from({length:3}, (_,i)=>[
+      {type:'message',id:'user'+i,parentId:i?'answer'+(i-1):'hide',message:{role:'user',content:'keep'}},
+      {type:'message',id:'answer'+i,parentId:'user'+i,message:{role:'assistant',content:[{type:'text',text:'answer'}]}},
+    ]).flat(),
+  ];
+  const boundaryFile = join(root,'boundary.jsonl');
+  const boundaryText = render(protectedChain);
+  writeFileSync(boundaryFile,boundaryText);
+  const boundaryScan = async turns => (await (await fetch(url+'scan?keepTurns='+turns)).json()).find(f=>f.path===boundaryFile);
+  const boundaryApply = async (pick,keepTurns) => (await fetch(url+'apply',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({path:boundaryFile,entries:[pick],keepTurns})})).json();
+  const unprotected = await boundaryScan(2);
+  const call = unprotected.anomalies.find(a=>a.entry===1 && a.kind==='thinking-only');
+  assert.ok(call);
+  const locked = await boundaryScan(3);
+  assert.equal(locked.anomalies.some(a=>a.entry===1),false);
+  assert.equal(locked.deferredRemovals,1);
+  assert.equal((await boundaryApply(call,3)).stale,true);
+  assert.equal(readFileSync(boundaryFile,'utf8'),boundaryText);
+  const moved = await boundaryApply(call,2);
+  assert.equal(moved.ok,true,JSON.stringify(moved));
+  assert.equal(moved.removed,2);
+  assert.equal(readFileSync(boundaryFile,'utf8'),render([protectedChain[0],{...protectedChain[3],parentId:'lead'}, ...protectedChain.slice(4)]));
+  assert.equal((await boundaryScan(2)).anomalies.length,0);
+
+  // 乱序、多级、分支、环；不应依赖编辑恰好比目标更晚落盘。
+  const nested = [protectedChain[0],protectedChain[1],
+    {type:'context_edit',id:'deep',parentId:'lead',targetId:'hide',replacement:null},protectedChain[2],
+    {type:'context_edit',id:'fork',parentId:'lead',targetId:'call',replacement:null}];
+  const input = nested.map(e=>JSON.stringify(e));
+  for (const key of ['parentId','targetId','firstKeptEntryId']) {
+    const tail = [{type:'message',id:'other',[key]:'deep',message:{role:'user'}}];
+    assert.equal(applyRemoval(input,nested,[call],tail).removed,0);
+    assert.ok(!findAnomalies([...nested,...tail],{keepTurns:1}).some(a=>a.entry===1));
+  }
+  assert.deepEqual(applyRemoval(input,nested,[call]).lines,[input[0]]);
+  const cycle = [{type:'context_edit',id:'x',targetId:'y'},{type:'context_edit',id:'y',targetId:'x'}];
+  assert.equal(applyRemoval(cycle.map(e=>JSON.stringify(e)),cycle,[{...call,entry:0}],[{parentId:'y'}]).removed,0);
+  const anchor = {type:'compaction',id:'c2',parentId:'lead',firstKeptEntryId:'deep'};
+  assert.equal(applyRemoval([...input,JSON.stringify(anchor)],[...nested,anchor],[call]).removed,0);
+  // 保护区里有结果的调用不是死调用（包括混合正文里的工具块）。不读取受保护正文。
+  const reply = {id:'reply',type:'message',parentId:'user2',message:{role:'toolResult',toolCallId:'lost',
+    get content(){throw Error('不应读取保护段正文');}}};
+  for(const content of [[{type:'toolCall',id:'lost'}],[{type:'text',text:'hello'},{type:'toolCall',id:'lost'}]]){
+    const existing = {...protectedChain[1],message:{role:'assistant',content}};
+    const tail = [{...protectedChain[3],parentId:'lead'},reply];
+    assert.ok(!findAnomalies([protectedChain[0],existing,...tail],{keepTurns:1}).some(a=>a.entry===1));
+  }
+  console.log('PASS 跨轮级联、过期重放、缩小保护范围、乱序分支和跨轮工具结果');
 } finally {
   await server.close();
   rmSync(root, { recursive: true });

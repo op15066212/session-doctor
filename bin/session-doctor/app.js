@@ -164,7 +164,8 @@ async function runScan(opts = {}) {	scanning = true;
 			stamp: fmtClock(), durationMs: ms, progress: null, error: "", warn: res.omitted ? "受 500 份上限限制，未扫描较小的 " + res.omitted + " 份文件。" : "",
 		});
 		const line = "扫描完成：" + res.data.length + " 个文件，" + n + " 条异常（用时 " + ms + " ms）。";
-		pushLog([line]);
+		const deferred = res.data.reduce((n, file) => n + (file.deferredRemovals || 0), 0);
+		pushLog(deferred ? [line, "另有 " + deferred + " 项涉及受保护的引用，暂缓删除。保留原保护范围，等后续轮次推进再扫描。"] : [line]);
 	} finally {
 		// 只有最新那一次扫描才有权把锁放掉：老的那次放锁，会让第二次扫描的标志被清掉。
 		if (my === scanSeq) scanning = false;

@@ -209,7 +209,7 @@ function compactionProtection(entries, byId) {
  * 除索引外还返回派生值（如 deadCalls）：它由 callIds 与 resultIds 算出一次，
  * 判定段只读。留在判定段算会变成「每类异常各算一遍」，那是两段共享计算的形状。
  */
-export function buildIndexes(entries, o) {
+export function buildIndexes(entries, o, tail = []) {
   // 先建 id 索引：悬空判定要用完整集合；entryById 给「上下文改写账本」比对目标内容用。
   const ids = new Set();
   const entryById = new Map();
@@ -246,6 +246,11 @@ export function buildIndexes(entries, o) {
       for (const b of m.content) if (b?.type === "toolCall" && typeof b.id === "string") callIds.add(b.id);
     }
     if (m.role === "toolResult" && typeof m.toolCallId === "string") resultIds.add(m.toolCallId);
+  }
+  // 跳过最近轮次的正文，但跨界工具结果仍能证明旧调用已闭环。
+  for (const e of tail) {
+    const m = e?.message;
+    if (m?.role === 'toolResult' && typeof m.toolCallId === 'string') resultIds.add(m.toolCallId);
   }
   const deadCalls = new Set();
   for (const id of callIds) if (!resultIds.has(id)) deadCalls.add(id);
@@ -366,12 +371,17 @@ function removalPolicy(entries, tail, byId, chain) {
     }
     if (e?.type === 'compaction') frozen.add(e.firstKeptEntryId);
   }
-  // 旧区只看保护段的标识和引用，不读取其消息内容。
+  // 编辑的生命周期依赖于目标。保护从不可改的引用反向传播到目标，
+  // 删除从被选目标正向传播到编辑。迭代 Set 也访问新增成员，重复 ID 不会再入队。
+  for (const id of frozen) {
+    const e = byId.get(id);
+    if (e?.type === 'context_edit' && typeof e.targetId === 'string') frozen.add(e.targetId);
+  }
   const tailIds = new Set(tail.map(e => e?.id));
   return a => {
     const e = entries[a.entry];
     if (!e || frozen.has(e.id)) return false;
-    // 压缩起点必须保留。失效编辑不是消息，沿父链重接不会改变任何存活消息的内容。
+    // 压缩链经过一个失效编辑不等于以它为恢复起点。
     if (a.kind === KIND.DANGLING_EDIT) {
       return e.type === 'context_edit' && typeof e.targetId === 'string'
         && !byId.has(e.targetId) && !tailIds.has(e.targetId);
@@ -401,18 +411,27 @@ export function supersededSummaries(entries) {
   }
   return safe;
 }
-export function findAnomalies(entries, opts = {}) {
+export function inspectAnomalies(entries, opts = {}) {
   const o = { ...DEFAULTS, ...opts };
   const end = cutoffIndex(entries, o.keepTurns);
   const scoped = entries.slice(0, end);
-  const index = buildIndexes(scoped, { ...o, keepTurns: 0 });
-  const canRemove = removalPolicy(scoped, entries.slice(end), index.entryById, index.compactionProtectedIds);
+  const tail = entries.slice(end);
+  const index = buildIndexes(scoped, { ...o, keepTurns: 0 }, tail);
+  const canRemove = removalPolicy(scoped, tail, index.entryById, index.compactionProtectedIds);
   const candidates = judgeEntries(scoped, o, index);
   const allBranches = end < entries.length && candidates.some(a => a.block === -1) ? supersededSummaries(entries) : null;
-  return candidates.filter(a => {
+  let deferredRemovals = 0;
+  const anomalies = candidates.filter(a => {
     if (a.block === -1 && allBranches && !allBranches.has(scoped[a.entry]?.id)) return false;
-    return !REMOVABLE.includes(a.kind) || canRemove(a);
+    if (!REMOVABLE.includes(a.kind) || canRemove(a)) return true;
+    deferredRemovals++;
+    return false;
   });
+  return { anomalies, deferredRemovals };
+}
+
+export function findAnomalies(entries, opts = {}) {
+  return inspectAnomalies(entries, opts).anomalies;
 }
 
 /**
@@ -1095,60 +1114,24 @@ export function applyRemoval(lines, entries, chosen, protectedTail = []) {
   const { chain } = compactionProtection(entries, byId);
   const canRemove = removalPolicy(entries, protectedTail, byId, chain);
   const drop = new Set(chosen.filter(a => a.block === null && REMOVABLE.includes(a.kind) && canRemove(a)).map(a => a.entry));
-  // 被删条目里「parentId 本来就指向不存在的 id」的条数。
-  //
-  // 为什么要有（2026-11-27 实测到的真缺陷）：verify 的「悬空减少量 == 接链数」
-  // 假设只有接链能降悬空。但删掉一条**本身就是悬空**的条目，悬空也会降。
-  // 某会话里 broken-link 与 zero-token 是同一条 assistant：删它悬空 1 → 0 而 relinked 0，
-  // 判据报红。那不是代码坏，是判据的口径漏了一个合法的减少来源。
-  //
-  // 在函数末尾按 drop 算一次，不依赖循环顺序——中途插入的计数很容易放错位置。
-  const allIdsOf = new Set(entries.map((e) => e?.id).filter((x) => typeof x === "string"));
-  let orphansDropped = 0;
-  for (const i of drop) {
-    const e = entries[i];
-    if (typeof e?.parentId === "string" && e.parentId && !allIdsOf.has(e.parentId)) orphansDropped += 1;
-  }
-
   if (!drop.size) return { lines, removed: 0, rewired: 0, asstRemoved: 0, usersRemoved: 0, cascadedEdits: 0, thinkRemoved: 0, orphansDropped: 0 };
 
-  const targetOfDropped = new Set();
-  const idOfDropped = new Set();
+  // 先求全部依赖编辑，再重接父链。禁止按文件顺序边扫边删：前向引用会漏掉。
+  const editsByTarget = new Map();
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i];
+    if (e?.type !== 'context_edit' || typeof e.targetId !== 'string') continue;
+    if (!editsByTarget.has(e.targetId)) editsByTarget.set(e.targetId, []);
+    editsByTarget.get(e.targetId).push(i);
+  }
+  const selected = drop.size;
   for (const i of drop) {
-    const e = entries[i];
-    if (typeof e?.id === "string") idOfDropped.add(e.id);
-    if (e?.type === "context_edit" && typeof e.targetId === "string") targetOfDropped.add(e.targetId);
+    const id = entries[i]?.id;
+    for (const edit of editsByTarget.get(id) ?? []) drop.add(edit);
   }
-
-  // 级联**必须在建 parentOfDropped 之前**定下来：被级联删掉的 context_edit 自己也是链上的一环，
-  // 别人可能拿它当 parentId。2026-11-25 实测：先把它们放在重连之后再删，14 万条那个文件
-  // 一次留下 534 条悬空 parentId —— 「删了之后才决定删谁」，被删者的孩子就没人接了。
-  // 每个 target 的**最后一条** edit 的 id：级联删除必须绕开它们。
-  // 反例（2026-11-26 实测，新增的 verify 判据第一次跑就抓到）：
-  // 某 target 的三条 edit 里最后一条恰好 targetId 指向一个被删条目，于是它被级联删掉，
-  // 生效内容从「第三条」退回「第二条」—— 文件行数正常、条数正常，模型看到的历史却变了。
-  // 那种坏法只有「存活 target 的最后一条改写不变」判据抓得到。
-  const lastEditIdOf = new Map();
-  for (const e of entries) {
-    if (e?.type === "context_edit" && typeof e.targetId === "string" && typeof e.id === "string") lastEditIdOf.set(e.targetId, e.id);
-  }
-  let cascadedEdits = 0;
-  for (let i = 0; i < entries.length; i += 1) {
-    if (drop.has(i)) continue;
-    const e = entries[i];
-    // 只删 targetId 指向**本次被删掉的**条目的 context_edit（确定的死引用）；
-    // 原本就悬空的那些不归本次动作负责，保留给人看。
-    if (e?.type === "context_edit" && typeof e.targetId === "string" && idOfDropped.has(e.targetId)) {
-      // 为什么不额外保护「某个存活 target 的最后一条」：
-      // 一条 edit 只有一个 targetId，所以「某 target 的最后一条」就是「targetId 等于它的那一条」。
-      // 若要它同时指向被删条目，就必须 targetId 既等于该 target 又指向被删条目 —— 不可能。
-      // 换句话说：级联删除永远碰不到存活 target 的最后一条。2026-11-26 试过加保护，坏样本证不出它会红，
-      // 按「未被引用的删」去掉；真正的兜底是 verify 的「存活 target 的最后一条改写不变」。
-      drop.add(i);
-      if (typeof e.id === "string") idOfDropped.add(e.id);
-      cascadedEdits += 1;
-    }
-  }
+  const cascadedEdits = drop.size - selected;
+  let orphansDropped = 0;
+  let editsRevoked = 0;
 
   const parentOfDropped = new Map();
   let asstRemoved = 0;
@@ -1158,6 +1141,8 @@ export function applyRemoval(lines, entries, chosen, protectedTail = []) {
   let thinkRemoved = 0;
   for (const i of drop) {
     const e = entries[i];
+    if (typeof e?.parentId === 'string' && e.parentId && !byId.has(e.parentId)) orphansDropped++;
+    if (e?.type === 'context_edit' && byId.has(e.targetId) && editsByTarget.get(e.targetId)?.at(-1) === i) editsRevoked++;
     if (typeof e?.id === "string") parentOfDropped.set(e.id, typeof e.parentId === "string" ? e.parentId : null);
     // 只数**有内容**的 assistant：空壳本来就没进 asst 计数，数它会让「减少量 == 语义删除数」恒不平。
     if (e?.message?.role === "assistant" && !isEmptyContent(e.message.content)) asstRemoved += 1;
@@ -1183,17 +1168,6 @@ export function applyRemoval(lines, entries, chosen, protectedTail = []) {
       rewired += 1;
       out.push(JSON.stringify(e));
     } else out.push(lines[i]);
-  }
-  // 被删掉的 edit 里，有多少条是「某个**存活** target 的最后一条」= 有意撤销了那次改写。
-  // 只数 target 存在的：指向不存在条目的 edit 从来没生效过，删它撤销不了任何东西
-  // （口径必须与 measure.lastEditFp 一致，否则两边差一个数就红得没道理 —— 2026-11-26 实测撞到）。
-  const entryIds = new Set();
-  for (const e of entries) if (e && typeof e.id === "string") entryIds.add(e.id);
-  let editsRevoked = 0;
-  for (const i of drop) {
-    const e = entries[i];
-    if (e?.type === "context_edit" && typeof e.targetId === "string"
-      && entryIds.has(e.targetId) && lastEditIdOf.get(e.targetId) === e.id) editsRevoked += 1;
   }
   return { lines: out, removed: drop.size, rewired, asstRemoved, usersRemoved, cascadedEdits, editsRevoked, thinkRemoved, orphansDropped };
 }

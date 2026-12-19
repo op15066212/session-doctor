@@ -35,7 +35,7 @@ import { exec, spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
 import { answerSet } from './lib/three-layer.mjs';
-import { supersededSummaries, readSession, parseEntries, cutoffIndex, findAnomalies, applyChosen, applyFold, FOLDABLE, STRIPPABLE, measure, verify, writeWithBackup, CLEANABLE, DEFAULTS, applyRelink, applyClean, pruneBackups, sessionFileRevision, assertSessionRevision } from "./lib/session-fix.mjs";
+import { supersededSummaries, readSession, parseEntries, cutoffIndex, findAnomalies, inspectAnomalies, applyChosen, applyFold, FOLDABLE, STRIPPABLE, measure, verify, writeWithBackup, CLEANABLE, DEFAULTS, applyRelink, applyClean, pruneBackups, sessionFileRevision, assertSessionRevision } from "./lib/session-fix.mjs";
 
 const args = process.argv.slice(2);
 const pickArg = (name, dflt) => {
@@ -194,7 +194,8 @@ async function scanOne(f, keepTurns = DEFAULTS.keepTurns) {
 		const { lines, entries } = data;
 		const snapshot = snapshotOf(lines, revision);
 
-		const raw = findAnomalies(entries, { keepTurns }).map((a) => withCandidateId(a, entries));
+		const { anomalies: candidates, deferredRemovals } = inspectAnomalies(entries, { keepTurns });
+		const raw = candidates.map(a => withCandidateId(a, entries));
 		/**
 		 * 同类超过 SAME_KIND_CAP 条就折叠成**一条聚合项**。
 		 *
@@ -225,6 +226,7 @@ async function scanOne(f, keepTurns = DEFAULTS.keepTurns) {
 			sizeMB: +(f.size / 1048576).toFixed(1),
 			entries: entries.length,
 			anomalies,
+			deferredRemovals,
 		// 大体积口径照 pi-context-shake 的公开阈值（工具结果/文本 > 2048 字节，同样跳过最近大轮）。
 		// 复用同一个 findAnomalies，只换 opts —— 不另写一套判定。
 		slim: findAnomalies(entries, { minBytes: 2048, keepTurns })
