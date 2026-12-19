@@ -7,7 +7,7 @@
 | 确认有哪些检查 | `node gate.mjs --list` | 自动发现的检查，不依赖文档里的固定数字 |
 | 文档引用 | `node bin/check-doc-paths.mjs` | 首页里的路径是否存在 |
 | 扫描范围 | `node bin/check-scan-scope.mjs` | 子目录排除、可识别的会话 |
-| 保护边界 | `node bin/check-protected-boundary.mjs` | 改动不得破坏保留轮次 |
+| 保护边界 | `node bin/check-protected-boundary.mjs` | 删除压缩链上的悬空编辑后复扫、核对备份与重放；保留压缩起点和保护段引用 |
 | 文件更新 | `node bin/check-write-revision.mjs` | 旧扫描结果不能覆盖较新的文件 |
 | 签名与正文 | `node bin/check-signature-semantics.mjs` | 校验保留正文与不支持的模型 |
 | 全部检查 | `npm run check` | 查看每一项的通过、失败和跳过原因 |

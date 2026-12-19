@@ -24,7 +24,7 @@ const entries = [{ type: "session", version: 3, id: "test", timestamp: "2026-11-
   { type: "message", id: "a1", parentId: null, message: { role: "assistant", api: "openai-completions", provider: "test", model: "qwen", content: signed("original") } },
   { type: "context_edit", id: "ed", parentId: "a1", targetId: "a1", replacement: { content: signed("edited answer") } },
   // 让待检的 a1 刚好落在默认保护范围之外。
-  ...Array.from({ length: 30 }, (_, i) => ({
+  ...Array.from({ length: 3 }, (_, i) => ({
     type: "message", id: "u" + (i + 1), parentId: i ? "u" + i : "ed",
     message: { role: "user", content: [{ type: "text", text: "第 " + (i + 1) + " 轮" }] }
   }))];

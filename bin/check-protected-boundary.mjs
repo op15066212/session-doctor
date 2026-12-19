@@ -60,6 +60,48 @@ try {
     }
   }
   console.log('PASS 跨轮引用拒绝写入；无引用的选择仍可清理、备份及保留受保护记录');
+  // 被压缩链穿过，但不是 firstKeptEntryId 的两条无效编辑，应能一次删除并重接。
+  const rows = [
+    { type: 'message', id: 'u', parentId: null, message: {role:'user', content:'before'} },
+    { type: 'context_edit', id: 'd1', parentId: 'u', targetId: 'gone', replacement: null },
+    { type: 'context_edit', id: 'd2', parentId: 'd1', targetId: 'gone2', replacement: {role:'assistant',content:'old'} },
+    { type: 'message', id: 'a', parentId: 'd2', message: {role:'assistant', content:'answer'} },
+    { type: 'compaction', id: 'c', parentId: 'a', firstKeptEntryId: 'u', summary: 'summary' },
+  ];
+  for (let i = 0; i < 3; i++) rows.push({type:'message',id:'t'+i,parentId:rows.at(-1).id,message:{role:'user',content:'keep'}});
+  const file = join(root, 'edits.jsonl');
+  const render = list => list.map(e => JSON.stringify(e)).join('\n')+'\n';
+  const original = render(rows);
+  writeFileSync(file, original, {flag:'wx'});
+  const scanEdits = async () => (await (await fetch(url+'scan?keepTurns=3')).json()).find(f => f.path === file)
+    .anomalies.filter(a => a.kind === 'dangling-edit');
+  const picks = await scanEdits();
+  assert.equal(picks.length, 2);
+  const post = async () => (await fetch(url+'apply', {method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({path:file,entries:picks,keepTurns:3})})).json();
+  const result = await post();
+  assert.equal(result.removed, 2, JSON.stringify(result));
+  assert.equal(result.rewired, 1);
+  const expected = render([rows[0],{...rows[3],parentId:'u'},...rows.slice(4)]);
+  assert.equal(readFileSync(file,'utf8'),expected);
+  assert.equal((await scanEdits()).length,0);
+  assert.equal((await post()).stale,true);
+  assert.equal(readFileSync(file,'utf8'),expected);
+  assert.ok(readdirSync(backup).some(dir => {
+    try { return readFileSync(join(backup,dir,'edits.jsonl'),'utf8') === original; } catch { return false; }
+  }));
+  const { findAnomalies, applyRemoval } = await import('./lib/session-fix.mjs');
+  for (const list of [
+    rows.map(e => e.id === 'c' ? {...e,firstKeptEntryId:'d1'} : e),
+    rows.map(e => e.id === 't0' ? {...e,parentId:'d1'} : e),
+    rows.map(e => e.id === 'd1' ? {...e,targetId:'t1'} : e),
+    rows.map(e => e.id === 'd1' ? {...e,targetId:'a'} : e),
+  ]) {
+    assert.ok(!findAnomalies(list,{keepTurns:3}).some(a => a.entry === 1 && a.kind === 'dangling-edit'));
+    const scope = list.slice(0,5);
+    assert.equal(applyRemoval(scope.map(e => JSON.stringify(e)), scope, [picks[0]], list.slice(5)).removed,0);
+  }
+  console.log('PASS 压缩链悬空编辑删除、复扫与重放；保护锚点、跨轮引用和仍存在的目标');
 } finally {
   await server.close();
   rmSync(root, { recursive: true });

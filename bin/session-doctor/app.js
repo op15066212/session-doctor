@@ -230,7 +230,9 @@ async function doApply() {
 				continue;
 			}
 			const r = res.data;
-			if (r.ok) {
+			if (r.ok && !r.partial && !r.backup && r.note) {
+				lines.push('<span class="ok">✓ 已检查</span>  ' + g.name.slice(0, 30) + '  ' + r.note);
+			} else if (r.ok) {
 				const bits = [];
 				if (r.removed) bits.push("删 " + r.removed);
 				if (r.stripped) bits.push("移除图片或调用块 " + r.stripped);

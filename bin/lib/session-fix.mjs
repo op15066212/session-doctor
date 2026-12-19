@@ -347,8 +347,8 @@ function referencedIds(tail) {
 }
 
 // 如果旧快照隔开两条提问，且后一条不能合并，保留它之前的连接点。
-// 扫描和执行共用这一集合，避免把无法安全删除的条目列为可清理。
-function deletionProtection(entries, tail) {
+// 扫描和执行共享相同的删除条件，避免把无法处理的条目列为可删。
+function removalPolicy(entries, tail, byId, chain) {
   const frozen = referencedIds(tail);
   const preserve = mergeProtection(entries, tail);
   // 删除范围末尾的间隔条目，也可能让保护段的首条提问直接紧挨它的父提问。
@@ -366,7 +366,18 @@ function deletionProtection(entries, tail) {
     }
     if (e?.type === 'compaction') frozen.add(e.firstKeptEntryId);
   }
-  return frozen;
+  // 旧区只看保护段的标识和引用，不读取其消息内容。
+  const tailIds = new Set(tail.map(e => e?.id));
+  return a => {
+    const e = entries[a.entry];
+    if (!e || frozen.has(e.id)) return false;
+    // 压缩起点必须保留。失效编辑不是消息，沿父链重接不会改变任何存活消息的内容。
+    if (a.kind === KIND.DANGLING_EDIT) {
+      return e.type === 'context_edit' && typeof e.targetId === 'string'
+        && !byId.has(e.targetId) && !tailIds.has(e.targetId);
+    }
+    return a.kind === KIND.STALE_CUSTOM || !chain.has(e.id);
+  };
 }
 
 // 每条子路径都遇到新摘要才可折叠。跳过段不作为替代依据，损坏的顺序从严处理。
@@ -394,13 +405,13 @@ export function findAnomalies(entries, opts = {}) {
   const o = { ...DEFAULTS, ...opts };
   const end = cutoffIndex(entries, o.keepTurns);
   const scoped = entries.slice(0, end);
-  const frozen = deletionProtection(scoped, entries.slice(end));
-  const candidates = judgeEntries(scoped, o, buildIndexes(scoped, { ...o, keepTurns: 0 }));
+  const index = buildIndexes(scoped, { ...o, keepTurns: 0 });
+  const canRemove = removalPolicy(scoped, entries.slice(end), index.entryById, index.compactionProtectedIds);
+  const candidates = judgeEntries(scoped, o, index);
   const allBranches = end < entries.length && candidates.some(a => a.block === -1) ? supersededSummaries(entries) : null;
   return candidates.filter(a => {
-    const id = scoped[a.entry]?.id;
-    if (a.block === -1 && allBranches && !allBranches.has(id)) return false;
-    return !REMOVABLE.includes(a.kind) || !frozen.has(id);
+    if (a.block === -1 && allBranches && !allBranches.has(scoped[a.entry]?.id)) return false;
+    return !REMOVABLE.includes(a.kind) || canRemove(a);
   });
 }
 
@@ -1081,13 +1092,9 @@ export function applyRelink(lines, entries, chosen) {
 
 export function applyRemoval(lines, entries, chosen, protectedTail = []) {
   const byId = new Map(entries.filter(e => typeof e?.id === 'string').map(e => [e.id, e]));
-  const { anchors, chain } = compactionProtection(entries, byId);
-  const frozen = deletionProtection(entries, protectedTail);
-  const protectedOf = a => {
-    const id = entries[a.entry]?.id;
-    return frozen.has(id) || (a.kind === KIND.STALE_CUSTOM ? anchors : chain).has(id);
-  };
-  const drop = new Set(chosen.filter((a) => a.block === null && REMOVABLE.includes(a.kind) && !protectedOf(a)).map((a) => a.entry));
+  const { chain } = compactionProtection(entries, byId);
+  const canRemove = removalPolicy(entries, protectedTail, byId, chain);
+  const drop = new Set(chosen.filter(a => a.block === null && REMOVABLE.includes(a.kind) && canRemove(a)).map(a => a.entry));
   // 被删条目里「parentId 本来就指向不存在的 id」的条数。
   //
   // 为什么要有（2026-11-27 实测到的真缺陷）：verify 的「悬空减少量 == 接链数」
