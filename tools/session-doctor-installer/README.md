@@ -29,6 +29,8 @@ npm run build
 
 ## 验证对象
 
-构建脚本检查打包目录内的核心文件。构建完成后运行 `node bin/check-installer.mjs`，检查从实际安装包解出的程序。只通过布局检查不能证明安装包可用。
+构建与验收共用 [layout.mjs](layout.mjs)。构建完成后运行 `node bin/check-installer.mjs`，解开实际安装包，检查整个 resources/app 的文件集合和字节，再启动隔离会话。构建、解包和默认检查都不接受换行差异。用 `node bin/check-installer.mjs --selftest` 可离线检查判据。
+
+若要对照另一份检出生成的本机安装，使用 `node bin/check-installed-app.mjs --app "安装目录\resources\app" --electron "安装目录\会话医生.exe" --source-eol`。仅该选项允许指定文本类型的 CRLF/LF 差异；输出 layout.exact 和 layout.eol 区分逐字节相同与仅换行不同。此结果不等于安装包字节相同，也不验证 Electron 可执行文件的来源。
 
 [构建脚本](build-installer.mjs) · [构建依赖](package.json) · [完整检查](../../dtt/inject-audit.md)

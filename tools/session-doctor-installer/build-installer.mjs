@@ -5,28 +5,20 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
+import { layout, verifyLayout } from "./layout.mjs";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "../..");
 const APP = path.join(HERE, "app");
 const DIST = path.join(HERE, "dist");
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
-const junk = /\.(bak|orig|tmp|log|rej)$|~$/;
-const copy = (from, to) => { fs.mkdirSync(path.dirname(to), { recursive: true }); fs.cpSync(from, to, { recursive: true, filter: p => !junk.test(p) }); };
+const expected = layout(ROOT);
 fs.rmSync(APP, { recursive: true, force: true });
-fs.mkdirSync(APP, { recursive: true });
-for (const name of ["main.mjs", "icon.png", "icon.ico"]) copy(path.join(ROOT, "tools/session-doctor-desktop", name), path.join(APP, name));
-copy(path.join(ROOT, "bin/session-doctor.mjs"), path.join(APP, "bin/session-doctor.mjs"));
-copy(path.join(ROOT, "bin/lib"), path.join(APP, "bin/lib"));
-copy(path.join(ROOT, "bin/session-doctor"), path.join(APP, "bin/session-doctor"));
-const main = path.join(APP, "main.mjs");
-const source = fs.readFileSync(main, "utf8");
-const adjusted = source.replace('from "../../bin/session-doctor.mjs"', 'from "./bin/session-doctor.mjs"');
-if (source === adjusted) throw new Error("Desktop entry import did not match; refusing a broken layout");
-fs.writeFileSync(main, adjusted);
-fs.writeFileSync(path.join(APP, "package.json"), JSON.stringify({ name: "session-doctor", productName: "会话医生", version: pkg.version, private: true, type: "module", main: "main.mjs", description: pkg.description, author: "session-doctor" }, null, 2) + "\n");
-for (const file of ["session-fix.mjs", "signature-policy.mjs"]) {
-  if (!fs.readFileSync(path.join(APP, "bin/lib", file)).equals(fs.readFileSync(path.join(ROOT, "bin/lib", file)))) throw new Error("Layout differs from canonical source: " + file);
+for (const [name, bytes] of expected) {
+  const file = path.join(APP, name);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, bytes);
 }
+verifyLayout(expected, APP);
 console.log("Layout ready: " + APP);
 if (process.argv.includes("--layout")) process.exit(0);
 let builder;
@@ -51,10 +43,7 @@ await builder.build({ projectDir: APP, publish: "never", targets: builder.Platfo
 } });
 const installer = path.join(DIST, "SessionDoctor-" + pkg.version + "-setup.exe");
 if (fs.statSync(installer).size < 1024 * 1024) throw new Error("Installer unexpectedly small");
-for (const file of ["session-fix.mjs", "signature-policy.mjs"]) {
-  const packed = path.join(DIST, "win-unpacked/resources/app/bin/lib", file);
-  if (!fs.readFileSync(packed).equals(fs.readFileSync(path.join(ROOT, "bin/lib", file)))) throw new Error("Packed source mismatch: " + file);
-}
+verifyLayout(expected, path.join(DIST, "win-unpacked/resources/app"));
 console.log("Installer: " + installer + " (" + fs.statSync(installer).size + " bytes)");
 if (process.argv.includes("--copy-to-desktop")) {
   const desktop = path.join(os.homedir(), "Desktop/会话医生-安装.exe");

@@ -6,15 +6,30 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
+import { verifyLayout } from "../tools/session-doctor-installer/layout.mjs";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-export function equalPayload(expectedVersion, packedVersion, expected, actual) {
-  return expectedVersion === packedVersion && Object.entries(expected).every(([name, source]) => actual[name] === source);
-}
 if (process.argv.includes("--selftest")) {
-  const expected = { core: "source", policy: "rules" };
-  assert(equalPayload("1", "1", expected, expected));
-  for (const [version, files] of [["2", expected], ["1", { core: "changed", policy: "rules" }], ["1", { core: "source" }]]) assert(!equalPayload("1", version, expected, files));
-  console.log("PASS installer verifier rejects wrong version, modified source and missing policy");
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "layout-test-"));
+  try {
+    const expected = new Map([["app.js", Buffer.from("A\n")], ["icon.png", Buffer.from([10])]]);
+    const put = (name, bytes) => fs.writeFileSync(path.join(temp, name), bytes);
+    put("app.js", "A\n");
+    assert.throws(() => verifyLayout(expected, temp), /缺少文件/);
+    put("icon.png", Buffer.from([10]));
+    assert.equal(verifyLayout(expected, temp).exact, 2);
+    put("app.js", "A\r\n");
+    assert.throws(() => verifyLayout(expected, temp), /内容不同/);
+    assert.deepEqual(verifyLayout(expected, temp, true).eol, ["app.js"]);
+    put("icon.png", Buffer.from([13, 10]));
+    assert.throws(() => verifyLayout(expected, temp, true), /内容不同/);
+    put("icon.png", Buffer.from([10]));
+    put("app.js", "B\n");
+    assert.throws(() => verifyLayout(expected, temp, true), /内容不同/);
+    put("app.js", "A\n");
+    put("extra.log", "x");
+    assert.throws(() => verifyLayout(expected, temp, true), /多余文件/);
+    console.log("PASS 严格与跨检出对照：换行、二进制、改写、缺件和多余文件");
+  } finally { fs.rmSync(temp, { recursive: true, force: true }); }
   process.exit(0);
 }
 const version = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version;
@@ -31,14 +46,8 @@ try {
   const payload = path.join(temp, "payload");
   run(["x", "-y", archive, "-o" + payload]);
   const app = path.join(payload, "resources/app");
-  const actualVersion = JSON.parse(fs.readFileSync(path.join(app, "package.json"), "utf8")).version;
-  const files = ["bin/lib/session-fix.mjs", "bin/lib/signature-policy.mjs", "bin/session-doctor.mjs"];
-  const expected = Object.fromEntries(files.map(f => [f, fs.readFileSync(path.join(root, f), "utf8")]));
-  const actual = Object.fromEntries(files.map(f => [f, fs.readFileSync(path.join(app, f), "utf8")]));
-  assert(equalPayload(version, actualVersion, expected, actual), "Final installer does not match current source/version");
-  assert(!fs.existsSync(path.join(app, "node_modules/fast-check")), "Development dependency leaked into desktop payload");
   console.log(execFileSync(process.execPath, [path.join(root, "bin/check-installed-app.mjs"), "--app", app, "--electron", path.join(payload, "会话医生.exe")], { encoding: "utf8", timeout: 30000 }).trim());
-  console.log("PASS final NSIS payload: version " + version + ", 3 canonical source files exact, no test dependencies");
+  console.log("PASS 安装包 " + version + "：应用目录逐文件字节一致，隔离会话验证通过");
 } finally {
   // Electron 在 Windows 上可能暂时占用文件。清理失败要报错，但不能覆盖安装校验的原始异常。
   try {

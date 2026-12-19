@@ -6,6 +6,7 @@ import path from "node:path";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { layout, verifyLayout } from "../tools/session-doctor-installer/layout.mjs";
 import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const at = process.argv.indexOf("--app");
@@ -15,7 +16,7 @@ const nodeAt = process.argv.indexOf("--electron");
 const executable = nodeAt < 0 ? path.join(defaultDist, "会话医生.exe") : path.resolve(process.argv[nodeAt + 1]);
 if (!fs.existsSync(path.join(app, "bin/session-doctor.mjs")) || !fs.existsSync(executable)) { console.error("Installed app/runtime missing (rc=2)"); process.exit(2); }
 const sourceVersion = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version;
-assert.equal(JSON.parse(fs.readFileSync(path.join(app, "package.json"), "utf8")).version, sourceVersion);
+const comparison = verifyLayout(layout(root), app, process.argv.includes("--source-eol"));
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "doctor-installed-"));
 const sessions = path.join(sandbox, "sessions"); fs.mkdirSync(sessions);
 const file = path.join(sessions, "sample.jsonl");
@@ -44,8 +45,6 @@ try {
     await new Promise(r => setTimeout(r, 100));
   }
   assert(ping, "Installed process did not start: " + error); assert.equal(ping.pid, child.pid);
-  const sourceFiles = ["bin/session-doctor.mjs", "bin/lib/session-fix.mjs", "bin/lib/signature-policy.mjs"];
-  for (const f of sourceFiles) assert(fs.readFileSync(path.join(root, f)).equals(fs.readFileSync(path.join(app, f))), "Installed source mismatch " + f);
   const scanReply = await fetch(base + "/api/scan");
   const scanned = await scanReply.json();
   assert.equal(scanReply.status, 200, JSON.stringify(scanned));
@@ -76,6 +75,7 @@ try {
   const backupRoot = path.join(sandbox, "backups"); const dirs = fs.readdirSync(backupRoot); assert.equal(dirs.length, 1);
   assert.equal(fs.readFileSync(path.join(backupRoot, dirs[0], "sample.jsonl"), "utf8"), mutated);
   console.log(JSON.stringify({ ok: true, version: sourceVersion, executable, pid: child.pid, installedApp: app, backedUp: true, editedAnswerPreserved: true,
+    layout: comparison,
     policySHA256: createHash("sha256").update(fs.readFileSync(path.join(app, "bin/lib/signature-policy.mjs"))).digest("hex") }));
 } finally {
   child.kill(); await new Promise(r => { if (child.exitCode !== null) r(); else { child.once("exit", r); setTimeout(r, 3000).unref(); } });
