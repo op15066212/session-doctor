@@ -1,9 +1,5 @@
 #!/usr/bin/env node
-// 判据：在真实会话的副本上，把「全选并执行」走一遍，结构判据必须全过。
-// 服务的真实事故（2026-11-26）：一个会话被拒写盘，理由是「thinking 块数不变 1103 → 1102」。
-// 差 1 的原因是「孤立思考」—— 删这类整条消息必然少一个块，那是设计好的删除。
-// 判据写成 === 不变，就把合法删除判红，于是那个文件永远清不掉。
-// 正确口径：块数下降量 == 被删条目里带的块数。这条判据验的就是这个口径。
+// 在真实文件的内存副本和合成反例上核对结构及正文，不写入用户会话。
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -37,6 +33,7 @@ for (const file of files) {
   const fold = applyFold(cl.lines, cleanedEntries, chosen, { ...DEFAULTS, keepTurns: 0 });
   const fe = lib.parseEntries(fold.lines);
   const rm = applyChosen(fold.lines, fe, chosen);
+  lib.assertMessageBodiesPreserved(lines, rm.lines);
   const after = measure(rm.lines);
   const v = verify(before, after, { relinked: rl.relinked, compactionRelinkIds: rl.compactionRelinkIds, cleaned: cl.cleaned, cleanIds, usersMerged: rm.usersMerged, asstRemoved: rm.asstRemoved, editsRevoked: rm.editsRevoked, thinkRemoved: rm.thinkRemoved, orphansDropped: rm.orphansDropped });
   const bad = (v.checks || []).filter((c) => !c[1]);
@@ -45,12 +42,7 @@ for (const file of files) {
 }
 ok("有异常的会话全选执行后结构判据全过", red === 0, ran + " 个会话，判红 " + red);
 
-// 事故样本：把 thinkRemoved 故意漏传，判据必须红。
-// 不传就等于回到旧口径（=== 块数不变），而它正是拒绝写盘的那条。
-//
-// 样本**自己造**，不扫盘（2026-11-26 改）：原先靠「盘上恰好有个带孤立思考的会话」，
-// 而人一旦把那些会话清完，坏样本就找不到对象、判据变红 —— 红的是判据自己的依赖。
-// 造一条最小会话：一条只有 thought 的 assistant（孤立思考）+ 一轮正常问答把它推出 keepTurns。
+// 孤立思考保留；手工破坏样本必须被检出。
 const T2 = "2026-11-26T01:00:00.000Z";
 const fixture = [
   { type: "message", id: "f0", parentId: null, timestamp: T2, message: { role: "user", content: [{ type: "text", text: "开场" }] } },
@@ -64,7 +56,7 @@ for (let i = 0; i < 40; i += 1) {
 }
 const fLines = fixture.map((x) => JSON.stringify(x));
 const fRaw = findAnomalies(fixture, { keepTurns: 0 });
-ok("自造样本里有孤立思考", fRaw.some((x) => x.kind === KIND.THINKING_ONLY), fRaw.filter((x) => x.kind === KIND.THINKING_ONLY).length + " 条");
+ok('孤立思考不可删', !fRaw.some(a => a.entry === 1 && lib.REMOVABLE.includes(a.kind)));
 const fBefore = measure(fLines);
 const fChosen = fRaw.map((x) => ({ entry: x.entry, block: x.block, kind: x.kind }));
 const fRl = applyRelink(fLines, fixture, fChosen);
@@ -73,10 +65,9 @@ const fFold = applyFold(fCl.lines, lib.parseEntries(fCl.lines), fChosen, DEFAULT
 const fFe = lib.parseEntries(fFold.lines);
 const fRm = applyChosen(fFold.lines, fFe, fChosen);
 const fAfter = measure(fRm.lines);
-// 漏传 thinkRemoved：回到旧口径，这条必须红。
-const fV = verify(fBefore, fAfter, { relinked: fRl.relinked, cleaned: fCl.cleaned, usersMerged: fRm.usersMerged, asstRemoved: fRm.asstRemoved, editsRevoked: fRm.editsRevoked });
-const caught = (fV.checks || []).filter((c) => !c[1] && /thinking 块数/.test(c[0])).length;
-ok("事故样本：漏传 thinkRemoved 时判据会红", caught === 1, "红 " + caught + " 条，块数 " + fBefore.thinkBlocks + " → " + fAfter.thinkBlocks);
+ok('孤立思考保留', fAfter.thinkBlocks === 1 && fRm.lines[1] === fLines[1]);
+const damaged = measure(fLines.filter((_,i)=>i!==1));
+ok('漏掉思考块时判据会红', verify(fBefore, damaged).checks.some(c=>!c[1] && /thinking 块数/.test(c[0])));
 
 {
   const snapshots = Array.from({ length: 5 }, (_, i) => ({
@@ -103,14 +94,14 @@ ok("事故样本：漏传 thinkRemoved 时判据会红", caught === 1, "红 " + 
   const folded = applyFold(lines, prefix, chosen, { ...DEFAULTS, keepTurns: 1, minBytes: 2048 });
   const result = applyChosen(folded.lines, lib.parseEntries(folded.lines), chosen, tail);
   const after = measure([...result.lines, ...tail.map(e => JSON.stringify(e))]);
-  ok('折叠正文不合并旧提问，跳过段与压缩仍能找到起点', folded.folded > 0 && result.usersMerged === 0
+  ok('长正文和提问分别保留，压缩仍能找到起点', folded.folded === 0 && result.usersMerged === 0 && result.lines.every((line,i)=>line===lines[i])
     && after.idSet.has('b') && after.compactionOrphan === 0 && after.unreachable === 0);
   const empty = { type: 'message', id: 'x', parentId: 'a', message: { role: 'assistant', content: [] } };
   const chain = [user('a', null), empty, user('b', 'x')];
   const selected = [{ kind: KIND.ZERO_TOKEN, entry: 1, block: null }];
   const merged = applyChosen(chain.map(e => JSON.stringify(e)), chain, selected);
-  ok('移除空回复产生的新相邻提问仍合并', merged.usersMerged === 1 && merged.lines.length === 1
-    && JSON.parse(merged.lines[0]).message.content.length === 2);
+  ok('保留两次提问之间的空回复，不合并用户消息', merged.usersMerged === 0 && merged.lines.length === 3
+    && merged.lines.every((line,i) => line === JSON.stringify(chain[i])));
 }
 {
   const users = ['a', 'b'].map((id, i) => ({ type: 'message', id, parentId: i ? 's0' : null,
@@ -127,7 +118,7 @@ ok("事故样本：漏传 thinkRemoved 时判据会红", caught === 1, "红 " + 
   const summary = (id, parentId) => ({ type: 'compaction', id, parentId, firstKeptEntryId: id, summary: '正文'.repeat(8000) });
   const old = summary('old', null), newer = summary('new', 'old');
   const side = { type: 'message', id: 'b', parentId: 'old', message: { role: 'user', content: 'side' } };
-  const selected = [{ entry: 0, kind: KIND.BIG_TEXT, block: -1 }];
+  const selected = [{ entry: 0, kind: KIND.SUMMARY, block: -1 }];
   for (const entries of [[old], [old, newer], [old, newer, side], [old, newer, side, summary('b2', 'b')]]) {
     const expected = Number(entries.length % 2 === 0);
     const hits = findAnomalies(entries, {keepTurns: 0}).filter(a => a.block === -1);

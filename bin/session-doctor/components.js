@@ -147,6 +147,7 @@ export function Sidebar({ state, onSelect }) {
 						t.foldable ? ["可折 " + t.foldable, "warn"] : null,
 						t.relink ? ["可接 " + t.relink, "info"] : null,
 						t.clean ? ["可清 " + t.clean, "info"] : null,
+						t.report ? ["仅提示 " + t.report, "info"] : null,
 						t.anomalies === 0 ? ["范围内未发现异常", "good"] : null,
 						["省 " + fmtMB(t.bytes), ""],
 					]}
@@ -166,6 +167,7 @@ export function Sidebar({ state, onSelect }) {
 							ft.foldable ? ["可折 " + ft.foldable, "warn"] : null,
 							ft.relink ? ["可接 " + ft.relink, "info"] : null,
 							ft.clean ? ["可清 " + ft.clean, "info"] : null,
+							ft.report ? ["仅提示 " + ft.report, "info"] : null,
 							ft.anomalies === 0 ? ["正常", "good"] : null,
 							["省 " + fmtMB(ft.bytes), ""],
 						]}

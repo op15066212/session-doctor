@@ -7,11 +7,10 @@
  *   bad-line            一行不是合法 JSON —— 写到一半断电、编码坏掉
  *   broken-link         parentId 指向不存在的 id —— 前端只渲染断点之后，前面几千条看不见
  *   unresolved-toolcall 工具调用没有对应结果 —— 中断留下的死引用
- *   thinking-only       只有思考、无正文、无可合并兄弟 —— 流式中断的碎片
+ *   dead-call-only      只含未闭环调用
  *   whitespace-only     全部文本块都是空白 —— 模型返回了空正文
  *   dup-image           同一张图在会话里出现过 —— 第 2 份起无新信息
- *   big-text            老轮次里超 minBytes 的正文 —— 可折叠（留头尾）
- *   big-thinking        老轮次里超 minBytes 的思考 —— 可折叠
+ *   old-summary         每条分支均已有新摘要
  *   big-toolcall        老轮次里超 minBytes 的工具参数 —— 可折叠
  *   image-overflow      链上图片超过单次请求上限 —— 每轮 400，会话永久卡死
  *   dangling-edit       context_edit 指向不存在的 target —— 永远不生效
@@ -141,17 +140,14 @@ const CASES = [
     forbid: KIND.UNRESOLVED_TOOLCALL
   },
   {
-    name: "thinking-only：只有思考、无正文、无可合并兄弟",
-    // 无保护时是可删除碎片。
-    entries: [user("u1", null, "hi"), asst("a1", "u1", [{ type: "thinking", thinking: "想了想" }]), user("u2", "a1", "继续")],
-    opts: { keepTurns: 0 },
-    expect: KIND.THINKING_ONLY
+    name: '仅死调用可删',
+    entries: [user('u1', null, 'hi'), asst('a1','u1',[{type:'toolCall', id:'lost'}])],
+    opts: {keepTurns:0}, expect: KIND.DEAD_CALL
   },
   {
-    name: "thinking-only 反例：有正文同条 → 不许报（不是碎片，是正常回答）",
-    entries: [user("u1", null, "hi"), asst("a1", "u1", [{ type: "thinking", thinking: "想了想" }, { type: "text", text: "答案" }]), user("u2", "a1", "继续")],
-    opts: { keepTurns: 0 },
-    forbid: KIND.THINKING_ONLY
+    name: '含正文的消息不能整条删除',
+    entries: [user('u1', null, 'hi'), asst('a1','u1',[{type:'toolCall', id:'lost'}, {type:'text',text:'答'}])],
+    opts: {keepTurns:0}, forbid: KIND.DEAD_CALL
   },
   {
     name: "whitespace-only：全部文本块都是空白",
@@ -188,28 +184,14 @@ const CASES = [
     forbid: KIND.DUP_IMAGE
   },
   {
-    name: "big-text：老轮次里超 minBytes（默认 10240）的正文",
-    entries: [user("u1", null, "hi"), asst("a1", "u1", [{ type: "text", text: "x".repeat(11000) }]), user("u2", "a1", "继续")],
-    opts: OLD,
-    expect: KIND.BIG_TEXT
+    name: '旧摘要可缩短',
+    entries: ['c1','c2'].map((id,i)=>({type:'compaction',id,parentId:i?'c1':null,firstKeptEntryId:id,summary:'s'.repeat(20000)})),
+    opts: {keepTurns:0}, expect: KIND.SUMMARY
   },
   {
-    name: "big-text 反例：短正文 → 不许报",
-    entries: [user("u1", null, "hi"), asst("a1", "u1", [{ type: "text", text: "x".repeat(100) }]), user("u2", "a1", "继续")],
-    opts: OLD,
-    forbid: KIND.BIG_TEXT
-  },
-  {
-    name: "big-thinking：老轮次里超 minBytes（默认 10240）的思考",
-    entries: [user("u1", null, "hi"), asst("a1", "u1", [{ type: "thinking", thinking: "y".repeat(11000) }, { type: "text", text: "答案" }]), user("u2", "a1", "继续")],
-    opts: OLD,
-    expect: KIND.BIG_THINKING
-  },
-  {
-    name: "big-thinking 反例：短思考 → 不许报",
-    entries: [user("u1", null, "hi"), asst("a1", "u1", [{ type: "thinking", thinking: "y".repeat(100) }, { type: "text", text: "答案" }]), user("u2", "a1", "继续")],
-    opts: OLD,
-    forbid: KIND.BIG_THINKING
+    name: '正文、思考不是旧摘要',
+    entries: [user('u1',null,'问'.repeat(20000)),asst('a1','u1',[{type:'thinking',thinking:'思'.repeat(20000)}])],
+    opts: OLD, forbid: KIND.SUMMARY
   },
   {
     name: "big-toolcall：老轮次里超 minBytes 的工具参数",
@@ -255,8 +237,6 @@ const CASES = [
   },
   {
     name: "dangling-edit：context_edit 指向不存在的 target",
-    // 「省略一条不存在的消息」——永远不生效。旧口径只处理 replacement=null，
-    // 2026-11-26 改成两者都不生效都该清（之前那 54 条一直躺着没人管）。
     entries: [user("u1", null, "hi"), { type: "context_edit", targetId: "gone", replacement: null }],
     opts: {},
     expect: KIND.DANGLING_EDIT
@@ -286,28 +266,18 @@ const CASES = [
     forbid: KIND.CONTEXT_EDIT_STALE
   },
   {
-    name: "context-edit-dup：replacement 是目标的复制，只有 thinking 被截短",
-    // 插件 bug 的形状：非 thinking 块逐字节相同、块数一致，thinking 文本变了。
-    // 两个条件缺一不可——只差 thinkingSignature 的那种是 pi-think-sentry 的成果，不是垃圾。
-    entries: [
-      user("u1", null, "hi"),
-      asst("a1", "u1", [{ type: "thinking", thinking: "很长的原始思考" }, { type: "text", text: "答案" }]),
-      { type: "context_edit", targetId: "a1", replacement: { content: [{ type: "thinking", thinking: "短" }, { type: "text", text: "答案" }] } }
-    ],
-    opts: {},
-    expect: KIND.CONTEXT_EDIT
+    name: '空白字符串不是空壳', entries: [asst('a',null,'   ')], opts:{keepTurns:0}, forbid: KIND.ZERO_TOKEN
   },
   {
-    name: "context-edit-dup 反例：只差 thinkingSignature（清签名的成果）→ 不许报",
-    // 2026-11-26 实测的相反形状：pi-think-sentry 在 turn_end 写的覆盖记录与 bug 逐字节同形，
-    // 但它是插件清签名的成果。判据收紧成「thinking 文本不同才算复制品」。
-    entries: [
-      user("u1", null, "hi"),
-      asst("a1", "u1", [{ type: "thinking", thinking: "原始思考" }, { type: "text", text: "答案" }]),
-      { type: "context_edit", targetId: "a1", replacement: { content: [{ type: "thinking", thinking: "原始思考" }, { type: "text", text: "答案" }] } }
-    ],
-    opts: {},
-    forbid: KIND.CONTEXT_EDIT
+    name: '带正文的旧覆盖不能删', entries: [user('u',null,'a'),{type:'context_edit',targetId:'u',replacement:{content:'b'}},{type:'context_edit',targetId:'u',replacement:null}], opts:{keepTurns:0}, forbid: KIND.CONTEXT_EDIT_STALE
+  },
+  {
+    name: '含疑似正文的工具块不可摘', entries: [asst('a',null,[{type:'toolCall',id:'t',text:'不能丢'}])], opts:{keepTurns:0}, exactly: []
+  },
+  {
+    name: '有正文的悬空覆盖不能删',
+    entries: [{type:'context_edit', targetId:'gone',replacement:{content:'答'}}],
+    opts: OLD, forbid: KIND.DANGLING_EDIT
   },
   {
     name: "thinking-signature：思考块带 API 签名",
@@ -400,41 +370,27 @@ const CASES = [
     exactly: [KIND.UNRESOLVED_TOOLCALL]
   },
   {
-    name: "冲突：思考既有签名又超长 → 应报 big-thinking，不该报 thinking-signature",
-    // 这两条不互斥：签名判定在体量判定之外，两条都该报。用它证明「不互斥」也被记录着。
-    // 判据是 exactly 列出两个——若实现改成「先 return」，这里立刻红。
+    name: '长思考带签名：只报签名',
     entries: [
       user("u1", null, "hi"),
       asst("a1", "u1", [{ type: "thinking", thinking: "y".repeat(11000), thinkingSignature: "sig-abc" }, { type: "text", text: "答案" }]),
       user("u2", "a1", "继续")
     ],
     opts: OLD,
-    exactly: [KIND.BIG_THINKING, KIND.THINKING_SIGNATURE]
+    exactly: [KIND.THINKING_SIGNATURE]
   },
   {
-    // ===== 块级不互斥：同一个 for k 循环里的 continue 只跳当前块 =====
-    //
-    // 推：block 级判定的 continue 只跳过这一块，不跳过整条 message，
-    // 所以同一 message 里两个块各自命中不同 kind 时，两个都该报。
-    // 若实现里哪天有人把一个 continue 写成 break 或跳到外层，这条立刻红。
-    //
-    // 这也是我确认「36 条够用」的依据：block 级之间不存在互斥，
-    // 互斥只发生在 message 级（content 空 / 只有 thinking / 只有空白），
-    // 而那几类的条件本身互斥，不可能同时命中。
-    name: "块级不互斥：同一 message 里超长正文 + 带签名的思考 → 两条都报",
+    name: '长正文与带签名思考共存：只报签名',
     entries: [
       user("u1", null, "hi"),
       asst("a1", "u1", [{ type: "thinking", thinking: "x", thinkingSignature: "sig-abc" }, { type: "text", text: "z".repeat(11000) }]),
       user("u2", "a1", "继续")
     ],
     opts: OLD,
-    exactly: [KIND.BIG_TEXT, KIND.THINKING_SIGNATURE]
+    exactly: [KIND.THINKING_SIGNATURE]
   },
   {
-    // 同一个 for k 循环内的块级不互斥：dup-image 的 continue 只跳那个 image 块，
-    // 不跳过同一条 message 里后面的 text 块。
-    // 若有人把 continue 写成 break 或跳到外层，这条立刻红。
-    name: "块级不互斥（同循环）：重复图片 + 超长正文 → 两条都报",
+    name: '图片和长正文共存：只报图片',
     entries: [
       user("u1", null, "看图"),
       asst("a1", "u1", [{ type: "image", data: DOT_PNG, mimeType: "image/png" }, { type: "text", text: "z".repeat(11000) }]),
@@ -442,7 +398,7 @@ const CASES = [
       user("u3", "a2", "继续")
     ],
     opts: OLD,
-    exactly: [KIND.BIG_TEXT, KIND.STALE_IMAGE]
+    exactly: [KIND.STALE_IMAGE]
   }
 ,
   {
@@ -474,15 +430,6 @@ const CASES = [
     forbid: KIND.STALE_IMAGE
   }
 ];
-
-// 条数断言：等于，不是大于等于。
-//
-// 组 2 2026-11-27 的做法我照抄（他拆六合一判据时漏了 5 条样本，而没有任何一处报出来）：
-// 大于等于挡不住「删一条补一条」，而等于会逼人同时改两处——
-// 那个同时改的动作正是要被看见的：改的人必须问一句「我为什么在改这个数」。
-//
-// 它先拦住的不是故意删除，是我自己的手滑：加块级样本时我插错位置、
-// 多一个收尾大括号、漏一个 name，三次都是这条断言或语法检查先报出来的。
 const EXPECTED = 47;
 let bad = 0;
 if (CASES.length !== EXPECTED) {

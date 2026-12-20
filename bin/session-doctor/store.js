@@ -78,7 +78,7 @@ export function pickKey(fileIdx, a) {
 export function listOf(f) {
 	if (!f) return [];
 	// 两份列表保护相同轮次。大块按较低阈值入选，按位置和类型去重。
-	const FOLD_KINDS = new Set(["big-text", "big-thinking", "big-toolcall", "dup-image", "image-overflow", "stale-image"]);
+	const FOLD_KINDS = new Set(["old-summary", "big-toolcall", "dup-image", "image-overflow", "stale-image"]);
 	const seen = new Set();
 	const out = [];
 	for (const a of [...(f.slim || []), ...(f.anomalies || []).filter((x) => !FOLD_KINDS.has(x.kind))]) {
@@ -120,9 +120,9 @@ export function visibleAnomalies(s = state) {
  * 于是同一个文件在卡片上写「可折 2」、在清单里有 3 条 —— 两处各算一遍必然分叉。
  */
 export function fileTotals(f) {
-	let anomalies = 0, removable = 0, foldable = 0, stripped = 0, relink = 0, clean = 0, bytes = 0;
+	let anomalies = 0, removable = 0, foldable = 0, stripped = 0, relink = 0, clean = 0, report = 0, bytes = 0;
 	for (const a of listOf(f) || []) {
-		// 聚合行代表的是一批（改写账本 250 条就是一行）。计数按**真实条数**，
+		// 聚合行代表的是一批（悬空编辑 250 条就是一行）。计数按**真实条数**，
 		// 否则卡片写「可删 1」而执行真删 250 条 —— 关于不可逆动作的假话。2026-12-11 统一口径。
 		const n = a.aggregate ? (a.count || 1) : 1;
 		anomalies += n;
@@ -133,18 +133,19 @@ export function fileTotals(f) {
 		else if (act === "strip" || act === "image") stripped += n;
 		else if (act === "relink" && canExecute(a)) relink += n;
 		else if (act === "clean") clean += n;
+		else report += n;
 	}
-	return { anomalies, removable, foldable, stripped, relink, clean, bytes };
+	return { anomalies, removable, foldable, stripped, relink, clean, report, bytes };
 }
 
 /** 统计：顶栏与汇总卡共用同一份算法。 */
 export function totals(s = state) {
-	let anomalies = 0, removable = 0, foldable = 0, stripped = 0, relink = 0, clean = 0, bytes = 0;
+	let anomalies = 0, removable = 0, foldable = 0, stripped = 0, relink = 0, clean = 0, report = 0, bytes = 0;
 	for (const f of s.files) {
 		const t = fileTotals(f);
-		anomalies += t.anomalies; removable += t.removable; foldable += t.foldable; stripped += t.stripped; bytes += t.bytes; relink += t.relink; clean += t.clean;
+		anomalies += t.anomalies; removable += t.removable; foldable += t.foldable; stripped += t.stripped; bytes += t.bytes; relink += t.relink; clean += t.clean; report += t.report;
 	}
-	return { files: s.files.length, anomalies, removable, foldable, stripped, relink, clean, bytes };
+	return { files: s.files.length, anomalies, removable, foldable, stripped, relink, clean, report, bytes };
 }
 
 /** 已勾选条目的统计。 */

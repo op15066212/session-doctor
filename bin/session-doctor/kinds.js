@@ -17,8 +17,8 @@ export const KINDS = {
 	"zero-token":          { label: "空壳",     action: "remove", tone: "rem",  why: "空 content 且 0 token：失败的模型调用留下的空壳" },
 	"dup-system":          { label: "重复快照", action: "remove", tone: "rem",  why: "与后面某条 system 快照内容完全相同（只保留最后一份）" },
 	"dangling-edit":       { label: "悬空编辑", action: "remove", tone: "rem",  why: "targetId 已不存在，replacement 为 null" },
-	"thinking-only":       { label: "孤立思考", action: "remove", tone: "rem",  why: "只有思考、无正文无工具调用，且没有可合并的兄弟" },
-	"whitespace-only":     { label: "空白正文", action: "remove", tone: "rem",  why: "全部文本块都是空白" },
+	'dead-call-only': { label: '孤立调用', action: 'remove', tone: 'rem', why: '只含没有结果的工具调用，没有对话正文' },
+	"whitespace-only":     { label: "空白正文", action: "info", tone: "info", why: "正文属于用户或 AI 内容，不允许删除；需要修复请人工检查" },
 	"unresolved-toolcall": { label: "死调用",   action: "strip",  tone: "fold", why: "工具调用没有对应的结果（中断留下的死引用）" },
 	// 链上图片超过单次请求上限（上游原文写 20 张）：每轮请求都 400，会话永久卡死。
 	// 会话本身看起来一切正常，只是再也发不出话 —— 所以它必须单独一类、单独可见。
@@ -26,22 +26,14 @@ export const KINDS = {
 	"dup-image":           { label: "重复图",   action: "fold",   tone: "fold", why: "同一张图在这一会话里重复出现" },
 "stale-image":        { label: "移除旧图",     action: "image",  tone: "rem", why: "老轮次的图片：摘掉它才腾得出上游的图片张数配额（上限 20 张）" },
 	"stale-custom": { label: "旧状态", action: "remove", tone: "rem", why: "保留每类最近 3 条快照、恢复起点和受保护消息需要的连接点" },
-	"big-text":            { label: "长正文",   action: "fold",   tone: "fold", why: "老轮次的长正文" },
-	"big-thinking":        { label: "长思考",   action: "fold",   tone: "fold", why: "老轮次的长思考" },
+	'old-summary': { label: '旧摘要', action: 'fold', tone: 'fold', why: '所有分支均已有更新摘要，只缩短旧摘要' },
 	"big-toolcall":        { label: "长参数",   action: "fold",   tone: "fold", why: "老轮次的超长工具参数" },
 	"broken-link":         { label: "断链",     action: "relink", tone: "rel",  why: "父指针指向的条目不在文件里：接回时间上紧邻的前一条，一个字节不删" },
 	"broken-compaction":   { label: "压缩起点断链", action: "relink", tone: "rel",  why: "firstKeptEntryId 不在 compaction 父链；仅有可验证候选时修复，否则逐项报告失败原因" },
 	"repairable-compaction": { label: "压缩起点可修", action: "relink", tone: "rel", why: "旧版 firstKeptEntryIndex 唯一指向父链条目，可安全恢复保留起点" },
 	"thinking-signature":  { label: "思考签名", action: "clean",  tone: "clean", why: "思考块的 API 签名（openai-completions 忽略；anthropic 必需，别清错协议）" },
 	"bad-line":            { label: "坏行",     action: "info",   tone: "info", why: "这一行不是合法 JSON" },
-	// 上下文改写账本：某插件给每条 assistant 追加一条「同一消息的复制，只有 thinking 被截短」。
-	// 单个文件实测 12.4 万条 / 305MB（占 87%）。删了对话一个字不丢 —— 它不含新内容，
-	// 只是把模型上下文里那段 thinking 换成了短版。唯一影响：模型下一轮看到的是完整 thinking。
-	"context-edit-dup":    { label: "改写账本", action: "remove", tone: "rem",  why: "目标消息的复制，只有 thinking 被截短（无新内容）" },
-	// 同一目标的旧改写账本：pi 的 context_edit 是 append-only 覆盖，读时只取最后一条，
-	// 前面的每条都被后来者顶掉、永远不进上下文。删掉不改变任何语义。
-	// 实测某会话 478 个 target、平均每个被写 275 次 —— 这是无损清理里收益最大的一条。
-	"context-edit-stale":  { label: "旧改写",   action: "remove", tone: "rem",  why: "同一目标的旧改写账本：只有最后一条生效，这条已被顶掉" },
+	'context-edit-stale': { label: '旧空标记', action: 'remove', tone: 'rem', why: '只移除被覆盖的空标记，所有带内容的改写保留' },
 };
 
 /** 动作分组：给「全部可删 / 可折 / 可接 / 可清」四个复选框用。 */

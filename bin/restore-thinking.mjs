@@ -17,7 +17,8 @@
  *   node bin/restore-thinking.mjs --write          # 写盘（先备份到 .session-backups）
  *   node bin/restore-thinking.mjs --dir <会话目录> # 指定会话根
  */
-import fs from "node:fs";
+import fs from 'node:fs';
+import { sessionFileRevision, writeWithBackup } from './lib/session-fix.mjs';
 import path from "node:path";
 import os from "node:os";
 
@@ -60,13 +61,14 @@ for (const f of walk(BACKUPS)) {
 }
 
 const plan = [];
-for (const name of walk(SESSIONS).map((p) => p) ) {
+for (const name of walk(SESSIONS)) {
   if (!name.endsWith(".jsonl")) continue;
   const id = idOf(path.basename(name));
   if (!id) continue;
   const src = best.get(id);
   if (!src) continue;
-  const raw = fs.readFileSync(name, "utf8");
+  const revision = sessionFileRevision(name);
+  const raw = fs.readFileSync(name, 'utf8');
   const lines = raw.split("\n");
   const entries = lines.filter((l) => l.trim()).map((l) => { try { return JSON.parse(l); } catch { return null; } });
   const bakById = new Map();
@@ -125,7 +127,8 @@ for (const name of walk(SESSIONS).map((p) => p) ) {
     process.exitCode = 1;
     continue;
   }
-  plan.push({ file: name, outLines, restored, exact, fallback });
+  if (outLines.at(-1) === '') outLines.pop();
+  plan.push({ file: name, revision, outLines, restored });
   console.log(path.basename(name).slice(0, 26).padEnd(26) + " 补回 " + restored + "（精确 " + exact + " / 兜底 " + fallback + "）");
 }
 
@@ -137,11 +140,5 @@ if (!WRITE) {
 }
 const stamp = new Date().toISOString().replace(/[:.]/g, "-");
 const backupDir = path.join(BACKUPS, stamp + "_restore-thinking");
-fs.mkdirSync(backupDir, { recursive: true });
-for (const p of plan) {
-  fs.copyFileSync(p.file, path.join(backupDir, path.basename(p.file)));
-  const tmp = p.file + ".restore-tmp";
-  fs.writeFileSync(tmp, p.outLines.join("\n"));
-  fs.renameSync(tmp, p.file);
-}
+for (const p of plan) writeWithBackup(p.file, p.outLines, backupDir, p.revision);
 console.log("已写盘，改前备份在 " + backupDir);

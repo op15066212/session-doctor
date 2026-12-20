@@ -169,9 +169,8 @@ function withCandidateId(anomaly, entries) {
 
 /** 四类分组只影响界面怎么摆，不影响判定：kind 已经决定行为。 */
 function groupOf(kind) {
-	if (kind === "big-thinking") return "thinking";
 	if (kind === "big-toolcall") return "tools";
-	if (kind === "big-text") return "text";
+	if (kind === "old-summary") return "text";
 	if (kind === "dup-image" || kind === "image-overflow") return "images";
 	return "other";
 }

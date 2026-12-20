@@ -29,9 +29,9 @@ const T = "2026-11-26T01:00:00.000Z";
 const lines = [JSON.stringify({ type: "message", id: "m1", parentId: null, timestamp: T, message: { role: "assistant", api: "openai-completions", provider: "test", model: "qwen", content: [{ type: "text", text: "x".repeat(40000) }] } })];
 const entries = lines.map((l) => JSON.parse(l));
 
-// ① 折叠必须报 folded
+// 正文折叠禁止：调用不再改动原文。
 const fold = applyFold(lines, entries, [{ entry: 0, block: 0, kind: KIND.BIG_TEXT }], DEFAULTS);
-ok("applyFold 报 folded", typeof fold.folded === "number" && fold.folded === 1, "folded=" + fold.folded);
+ok("applyFold 拒绝折叠正文", fold.folded === 0 && fold.lines[0] === lines[0], "folded=" + fold.folded);
 
 // ② 清签名报 cleaned / seen / missing
 const sigLines = [JSON.stringify({ type: "message", id: "m1", parentId: null, timestamp: T, message: { role: "assistant", api: "openai-completions", provider: "test", model: "qwen", content: [{ type: "thinking", thinking: "思考", thinkingSignature: "s" }] } })];

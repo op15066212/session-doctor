@@ -22,7 +22,7 @@ const sessions = path.join(sandbox, "sessions"); fs.mkdirSync(sessions);
 const file = path.join(sessions, "sample.jsonl");
 const signed = text => [{ type: "thinking", thinking: text, thinkingSignature: "signature" }, { type: "text", text }];
 const entries = [{ type: "session", version: 3, id: "test", timestamp: "2026-11-29T00:00:00.000Z", cwd: sandbox },
-  { type: "message", id: "a1", parentId: null, message: { role: "assistant", api: "openai-completions", provider: "test", model: "qwen", content: signed("original") } },
+  { type: "message", id: "a1", parentId: null, message: { role: "assistant", api: "openai-completions", provider: "test", model: "qwen", content: signed("正文".repeat(18000)) } },
   { type: "context_edit", id: "ed", parentId: "a1", targetId: "a1", replacement: { content: signed("edited answer") } },
   // 让待检的 a1 刚好落在默认保护范围之外。
   ...Array.from({ length: 3 }, (_, i) => ({
@@ -71,6 +71,8 @@ try {
   assert.equal(stale.cleaned, 1, JSON.stringify(stale));
   const after = fs.readFileSync(file, "utf8").trim().split("\n").map(JSON.parse);
   assert.equal(after[2].replacement.content[1].text, "edited answer");
+  const bodies = list => list.filter(e=>e.message).map(e=>[e.id,e.message.role,e.message.content.filter(b=>b.type==='text')]);
+  assert.deepEqual(bodies(after), bodies(entries));
   assert(!JSON.stringify(after).includes('"thinkingSignature"'));
   const backupRoot = path.join(sandbox, "backups"); const dirs = fs.readdirSync(backupRoot); assert.equal(dirs.length, 1);
   assert.equal(fs.readFileSync(path.join(backupRoot, dirs[0], "sample.jsonl"), "utf8"), mutated);

@@ -1,21 +1,7 @@
-/**
- * 会话异常的**唯一判定源**（prune-session / fold-session / session-doctor 三个入口共用）。
- *
- * 为什么抽成一处：判定规则原先写在两个 CLI 里，第三个入口（GUI）要出同样的清单，
- * 三处各写一遍必然分叉——改了判据忘了一处，界面上看到的东西和实际执行的就不一样。
- * 这里只做两件事：**认异常**（findAnomalies）与**算结果**（applyRemoval / applyFold），
- * 不碰 argv、不碰盘上写、不弹提示。写盘与备份由调用方决定。
- *
- * 七类异常，每类都写明「为什么它不是内容」：
- *   bad-line      解析失败的行：不删（删了可能带走真内容），只报告
- *   zero-token    assistant：content 空 + usage.totalTokens 0 = 失败的模型调用留下的空壳
- *   dup-system    system 快照：同一份 prompt 存过几十次，活跃 prompt 每次重建，只留最后一份
- *   dangling-edit context_edit：targetId 指向已不存在的条目且 replacement=null = 省略一条不存在的消息
- *   dup-image     图片：同一会话内 data 完全相同，第 2 份起不产生任何新信息
- *   big-text / big-thinking / big-toolcall  老轮次里的大块：留头尾，中间标「已折叠」
- */
+/** 扫描、勾选与批处理共用规则。所有会话替换必须经过 writeWithBackup。 */
+import { isDeepStrictEqual } from 'node:util';
 import { DEFAULT_KEEP_TURNS } from "../session-doctor/turns.js";
-import { constants, createReadStream, writeFileSync, copyFileSync, statSync, lstatSync, readdirSync, rmSync, mkdirSync, mkdtempSync, renameSync } from "node:fs";
+import { constants, createReadStream, readFileSync, writeFileSync, copyFileSync, statSync, lstatSync, readdirSync, rmSync, mkdirSync, mkdtempSync, renameSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { dirname, basename, join } from "node:path";
 import readline from "node:readline";
@@ -27,12 +13,11 @@ export const KIND = {
   DUP_SYSTEM: "dup-system",
   DANGLING_EDIT: "dangling-edit",
   DUP_IMAGE: "dup-image",
-  BIG_TEXT: "big-text",
-  BIG_THINKING: "big-thinking",
+  SUMMARY: 'old-summary',
   BIG_TOOLCALL: "big-toolcall",
   // 语义类（2026-11-25 移植：LobeHub / Claude Code 会话恢复的三条过滤器，按 pi 的结构改写）
   UNRESOLVED_TOOLCALL: "unresolved-toolcall",  // toolCall 无对应 toolResult（摘块，不删条目）
-  THINKING_ONLY: "thinking-only",              // 只有思考、无正文无工具调用、无兄弟可合并
+  DEAD_CALL: 'dead-call-only',
   WS_ONLY: "whitespace-only",                  // 只有空白文本
   // 悬空父指针：parentId 指向一个本文件里不存在的 id。
   // 2026-11-26 实测：一条 assistant 的 parentId 指向从没落盘的 id，leaf 往回走一步就停住，
@@ -60,23 +45,16 @@ export const KIND = {
   // 它是「当前状态」的快照，只有最后几条有意义，历史快照是纯粹的累积。
   STALE_CUSTOM: "stale-custom",
   THINKING_SIGNATURE: "thinking-signature",
-  // 上下文改写账本（2026-11-26 用户实测：一个插件给**每条** assistant 追加一条
-  // 「去掉 thinking 的整条 content 复制」，14.9 万条、305MB，占该文件 87%）。
-  // 它不携带任何新对话内容，只是同一条消息的第二份拷贝 —— 删了对话一个字不丢，
-  // 只是模型下一轮会重新看到 thinking（append-only 账本被撤掉的效果）。
-  CONTEXT_EDIT: "context-edit-dup",
-  // 同一 target 的多条改写账本里，只有**最后一条**生效（append-only 覆盖）。
-  // 前面每一条都被后一条顶掉，永远不参与构建上下文 —— 删掉不改变任何语义。
-  // 2026-11-26 实测：某会话 478 个 target、平均每个被写 275 次。
+  // 只有空覆盖记录可清理，有内容的历史改写全部保留。
   CONTEXT_EDIT_STALE: "context-edit-stale",
 };
 
 /** 删除类：整条 entry 从文件里去掉。 */
-export const REMOVABLE = [KIND.STALE_CUSTOM, KIND.ZERO_TOKEN, KIND.DUP_SYSTEM, KIND.DANGLING_EDIT, KIND.THINKING_ONLY, KIND.WS_ONLY, KIND.CONTEXT_EDIT, KIND.CONTEXT_EDIT_STALE];
+export const REMOVABLE = [KIND.STALE_CUSTOM, KIND.ZERO_TOKEN, KIND.DUP_SYSTEM, KIND.DANGLING_EDIT, KIND.DEAD_CALL, KIND.CONTEXT_EDIT_STALE];
 /** 摘块类：只去掉命中的块，条目本身留下（pi 的 assistant 一条里同时有 thinking/text/toolCall）。 */
 export const STRIPPABLE = [KIND.UNRESOLVED_TOOLCALL, KIND.STALE_IMAGE];
-/** 折叠类：块内内容缩成「头 + 尾 + 标记」，块本身保留（结构不变）。 */
-export const FOLDABLE = [KIND.DUP_IMAGE, KIND.IMAGE_OVERFLOW, KIND.BIG_TEXT, KIND.BIG_THINKING, KIND.BIG_TOOLCALL];
+/** 只折旧摘要、图片和工具参数。 */
+export const FOLDABLE = [KIND.SUMMARY, KIND.DUP_IMAGE, KIND.IMAGE_OVERFLOW, KIND.BIG_TOOLCALL];
 /** 接链类：不删字节，只改 parentId，把悬空的条目接回它在时间上的前一条。 */
 export const RELINKABLE = [KIND.BROKEN_LINK, KIND.REPAIRABLE_COMPACTION, KIND.BROKEN_COMPACTION];
 /** 清字段类：块留下，只删其中的一个字段（thinking 正文一字不动）。 */
@@ -255,14 +233,6 @@ export function buildIndexes(entries, o, tail = []) {
   const deadCalls = new Set();
   for (const id of callIds) if (!resultIds.has(id)) deadCalls.add(id);
 
-  // 同一条 assistant 的兄弟：判断「thinking-only 是否孤立可用合并」。
-  const assistantsByParent = new Map();
-  for (const e of entries) {
-    if (e?.message?.role !== "assistant") continue;
-    const p = typeof e.parentId === "string" ? e.parentId : "(root)";
-    if (!assistantsByParent.has(p)) assistantsByParent.set(p, []);
-    assistantsByParent.get(p).push(e);
-  }
   // 每张图首次出现的 (entry, block)。预先算好，判定时只读。
   //
   // 为什么是「预先算」而不是「边扫边记」（2026-11-27）：边扫边记让判定与记账混在
@@ -287,7 +257,7 @@ export function buildIndexes(entries, o, tail = []) {
       if (!firstImageAt.has(h)) firstImageAt.set(h, key);
     }
   }
-  return { cut: cutoffIndex(entries, o.keepTurns), ids, entryById, lastEditIdx, lastSystem, deadCalls, assistantsByParent, firstImageAt, imageFirstAt, compactionProtectedIds, compactionAnchors };
+  return { cut: cutoffIndex(entries, o.keepTurns), ids, entryById, lastEditIdx, lastSystem, deadCalls, firstImageAt, imageFirstAt, compactionProtectedIds, compactionAnchors };
 }
 
 /** 块内容指纹：只跟「这一块本身」有关，与 entry.id、行号、顺序都无关。
@@ -314,8 +284,6 @@ const FOLD_MARK = "…［已折叠";
 function isFoldedBlock(b) {
 	if (!b) return false;
 	if (b.foldedFrom !== undefined) return true;
-	if (typeof b.text === "string" && b.text.indexOf(FOLD_MARK) >= 0) return true;
-	if (typeof b.thinking === "string" && b.thinking.indexOf(FOLD_MARK) >= 0) return true;
 	if (b.arguments && typeof b.arguments === "object") {
 		for (const v of Object.values(b.arguments)) if (typeof v === "string" && v.indexOf(FOLD_MARK) >= 0) return true;
 	}
@@ -351,11 +319,24 @@ function referencedIds(tail) {
   return ids;
 }
 
-// 如果旧快照隔开两条提问，且后一条不能合并，保留它之前的连接点。
-// 扫描和执行共享相同的删除条件，避免把无法处理的条目列为可删。
+// 不能通过合并提问修补清理后的邻接关系。
 function removalPolicy(entries, tail, byId, chain) {
   const frozen = referencedIds(tail);
-  const preserve = mergeProtection(entries, tail);
+  // 保留两次用户提问之间的连接点，以及任何携带正文的覆盖记录所依赖的目标。
+  for (const e of entries) {
+    if (e?.type === 'context_edit' && e.replacement !== null) frozen.add(e.targetId);
+    if (e?.message?.role === 'user') {
+      // 整段空壳、状态或编辑都可能同时被选中；保留一个连接点，不能事后合并提问。
+      let parent = byId.get(e.parentId);
+      const seen = new Set();
+      while (parent && !seen.has(parent.id) && (parent.type !== 'message' || emptyShell(parent) ||
+             deadCallShell(parent) || parent.message?.role === 'system')) {
+        seen.add(parent.id);
+        parent = byId.get(parent.parentId);
+      }
+      if (seen.size && parent?.message?.role === 'user') frozen.add(e.parentId);
+    }
+  }
   // 删除范围末尾的间隔条目，也可能让保护段的首条提问直接紧挨它的父提问。
   const first = tail[0];
   if (first?.message?.role === 'user' && typeof first.parentId === 'string') {
@@ -365,12 +346,7 @@ function removalPolicy(entries, tail, byId, chain) {
       if (typeof separator === 'string') frozen.add(separator);
     }
   }
-  for (const e of entries) {
-    if (e?.message?.role === 'user' && preserve.has(e.id) && typeof e.parentId === 'string') {
-      frozen.add(e.parentId);
-    }
-    if (e?.type === 'compaction') frozen.add(e.firstKeptEntryId);
-  }
+  for (const e of entries) if (e?.type === 'compaction') frozen.add(e.firstKeptEntryId);
   // 编辑的生命周期依赖于目标。保护从不可改的引用反向传播到目标，
   // 删除从被选目标正向传播到编辑。迭代 Set 也访问新增成员，重复 ID 不会再入队。
   for (const id of frozen) {
@@ -381,12 +357,20 @@ function removalPolicy(entries, tail, byId, chain) {
   return a => {
     const e = entries[a.entry];
     if (!e || frozen.has(e.id)) return false;
+    if (e.type === 'message') {
+      if (chain.has(e.id)) return false;
+      if (a.kind === KIND.ZERO_TOKEN) return emptyShell(e) && Number(e.message.usage?.totalTokens ?? 0) === 0;
+      if (a.kind === KIND.DEAD_CALL) return deadCallShell(e);
+      return a.kind === KIND.DUP_SYSTEM && e.message?.role === 'system';
+    }
+    if (e.type === 'context_edit' && e.replacement !== null) return false;
     // 压缩链经过一个失效编辑不等于以它为恢复起点。
     if (a.kind === KIND.DANGLING_EDIT) {
       return e.type === 'context_edit' && typeof e.targetId === 'string'
         && !byId.has(e.targetId) && !tailIds.has(e.targetId);
     }
-    return a.kind === KIND.STALE_CUSTOM || !chain.has(e.id);
+    return (a.kind === KIND.STALE_CUSTOM && e.type === 'custom') ||
+      (a.kind === KIND.CONTEXT_EDIT_STALE && e.type === 'context_edit' && !chain.has(e.id));
   };
 }
 
@@ -446,7 +430,7 @@ export function findAnomalies(entries, opts = {}) {
  */
 export function judgeEntries(entries, o, idx) {
   const superseded = supersededSummaries(entries);
-  const { ids, entryById, lastEditIdx, lastSystem, deadCalls, assistantsByParent, imageFirstAt, compactionProtectedIds, compactionAnchors, cut } = idx;
+  const { ids, entryById, lastEditIdx, lastSystem, deadCalls, imageFirstAt, compactionProtectedIds, compactionAnchors, cut } = idx;
   const out = [];
   const stateTypes = new Set(['goal-state', 'codemode-store', 'codemode-usage', 'pi-deck-goal-mode']);
   const snapshotCounts = new Map();
@@ -462,8 +446,8 @@ export function judgeEntries(entries, o, idx) {
   for (let i = 0; i < entries.length; i += 1) {
     const ce = entries[i];
     if (ce?.type === 'compaction' && superseded.has(ce.id) && bytesOf(ce.summary) > o.minBytes && !ce.summary.includes(FOLD_MARK)) {
-      const summary = foldText(ce.summary, o, '正文');
-      if (summary) out.push({entry: i, block: -1, kind: KIND.BIG_TEXT, bytes: summary.saved,
+      const summary = foldText(ce.summary, o, '旧摘要');
+      if (summary) out.push({entry: i, block: -1, kind: KIND.SUMMARY, bytes: summary.saved,
         why: '所有后续分支都有更新的压缩摘要，只折叠这份旧摘要', preview: 'compaction'});
     }
     const e = entries[i];
@@ -473,7 +457,7 @@ export function judgeEntries(entries, o, idx) {
     }
     const m = e.message ?? {};
 
-    if (e.type === "message" && m.role === "assistant" && isEmptyContent(m.content) && Number(m?.usage?.totalTokens ?? 0) === 0 && !compactionProtectedIds.has(e.id)) {
+    if (emptyShell(e) && Number(m?.usage?.totalTokens ?? 0) === 0 && !compactionProtectedIds.has(e.id)) {
       out.push({ entry: i, block: null, kind: KIND.ZERO_TOKEN, bytes: 0, why: "空 content 且 0 token：失败的模型调用留下的空壳" });
       continue;
     }
@@ -482,22 +466,14 @@ export function judgeEntries(entries, o, idx) {
       continue;
     }
 
-    // ── context_edit（改写账本）—— 三条判据，按「是否可能生效」排序 ──
-    // 为什么这类要单独一组：它是本机最大的会话污染源（实测单文件 12.4 万条 / 305MB / 占 87%），
-    // 而它的语义很干净 —— append-only 覆盖，读时取该 target 的**最后一条**。
-    // 由此可推出两条无损清理：改不到对象的、被后来者顶掉的。
+    // 带正文的覆盖层即便已失效也必须原样保留。
     if (e.type === "context_edit" && typeof e.targetId === "string") {
+      if (e.replacement !== null) continue;
       const bytes = bytesOf(JSON.stringify(e));
-
-      // ① 悬空：target 已不存在 → 这条永远不生效。
-      // 旧口径只处理 replacement=null（「省略一条不存在的消息」），replacement 有值的悬空留着不报。
-      // 2026-11-26 改：两者都不生效，都该清 —— 之前那 54 条一直躺在文件里没人管。
       if (!ids.has(e.targetId)) {
         out.push({
           entry: i, block: null, kind: KIND.DANGLING_EDIT, bytes,
-          why: e.replacement === null || e.replacement === undefined
-            ? "targetId 已不存在（省略一条不存在的消息，永远不生效）"
-            : "targetId 已不存在（改写内容加不到不存在的消息上，永远不生效）",
+          why: '没有目标的空覆盖标记',
         });
         continue;
       }
@@ -513,56 +489,20 @@ export function judgeEntries(entries, o, idx) {
         continue;
       }
 
-      // ③ 复制目标内容（插件 bug 的形状）：replacement 是目标消息的复制，只有 thinking 被**截短**。
-      // 判据保守：非 thinking 的块必须逐字节相同、块数一致 —— 真做内容替换的改写不动。
-      //
-      // 必须再要求「thinking 文本真的变了」（2026-11-26 实测的相反形状）：
-      // pi-think-sentry 在 turn_end 写的那条覆盖记录，是「同一条消息、只去掉 thinkingSignature」，
-      // 非 thinking 块当然相同、thinking 块也在 —— 与 bug 记录逐字节同形。但它**不是**垃圾：
-      // 它就是插件清签名的成果。删掉它，原 assistant 上的签名回来了，模型重新看到它。
-      // 所以判据收紧成：thinking 文本不同才算复制品；只差签名字段的，放过。
-      const t = entryById.get(e.targetId);
-      const repl = e.replacement && e.replacement.content;
-      if (t?.message && Array.isArray(repl) && Array.isArray(t.message.content)
-        && repl.length === t.message.content.length
-        && repl.some((b) => b?.type === "thinking")) {
-        const body = (arr) => arr.filter((b) => b?.type !== "thinking");
-        const thinkText = (arr) => arr.filter((b) => b?.type === "thinking").map((b) => String(b?.thinking ?? "")).join("\u0000");
-        const sameBody = JSON.stringify(body(repl)) === JSON.stringify(body(t.message.content));
-        const thinkChanged = thinkText(repl) !== thinkText(t.message.content);
-        if (sameBody && thinkChanged) {
-          out.push({ entry: i, block: null, kind: KIND.CONTEXT_EDIT, bytes, why: "上下文改写账本：目标消息的复制，只有 thinking 被截短（无新内容）" });
-          continue;
-        }
-      }
     }
 
-    // ── 三条语义过滤器（2026-11-25 移植）──
-    // 它们都只在「这一条对上下文零贡献」时动手，且都在 keepTurns 之外才动：
-    // 最近 N 轮可能是正在流式写入的，那不算坏数据。
+    // 空白文本只提示，绝不删除。
     if (m.role === "assistant" && Array.isArray(m.content) && m.content.length && i < cut) {
       const types = m.content.map((b) => b?.type);
-      const onlyThinking = types.every((t) => t === "thinking");
       const onlyWsText = types.every((t) => t === "text") && m.content.every((b) => !String(b.text || "").trim());
-      const onlyDeadCalls = types.every((t) => t === "toolCall") && m.content.every((b) => deadCalls.has(b.id));
-
-      if (onlyThinking && !compactionProtectedIds.has(e.id)) {
-        // 孤立的 thinking-only：没有同父的兄弟 assistant 带非思考内容可合并（Claude Code 的
-        // filterOrphanedThinkingOnlyMessages 判法）。pi 里消息不分片，所以「孤立」= 无兄弟。
-        const sibs = assistantsByParent.get(typeof e.parentId === "string" ? e.parentId : "(root)") || [];
-        const hasMergeable = sibs.some((s) => s !== e && Array.isArray(s.message?.content) && s.message.content.some((b) => b?.type !== "thinking"));
-        if (!hasMergeable) {
-          out.push({ entry: i, block: null, kind: KIND.THINKING_ONLY, bytes: 0, why: "只有思考、无正文无工具调用，且没有可合并的兄弟（流式中断的碎片）" });
-          continue;
-        }
-      }
+      const onlyDeadCalls = deadCallShell(e) && m.content.every((b) => deadCalls.has(b.id));
       if (onlyWsText && !compactionProtectedIds.has(e.id)) {
         out.push({ entry: i, block: null, kind: KIND.WS_ONLY, bytes: 0, why: "全部文本块都是空白：模型返回了空正文" });
         continue;
       }
       if (onlyDeadCalls && !compactionProtectedIds.has(e.id)) {
         // 整条只有死调用、没有正文：删条目（与 Claude Code 一致）
-        out.push({ entry: i, block: null, kind: KIND.THINKING_ONLY, bytes: 0, why: "只有未闭环的工具调用，无正文" });
+        out.push({ entry: i, block: null, kind: KIND.DEAD_CALL, bytes: 0, why: '只有未闭环的工具调用，无正文' });
         continue;
       }
     }
@@ -571,7 +511,7 @@ export function judgeEntries(entries, o, idx) {
     const inScope = i < cut && e.type !== "compaction";
     for (let k = 0; k < content.length; k += 1) {
       const b = content[k];
-      if (!b || typeof b !== "object") continue;
+      if (!disposableBlock(b)) continue;
 
       // 死调用：这条 assistant 还有正文/思考，只摘掉那个没有 toolResult 的块。
       // 反例（照抄 Claude Code 会踩）：整条删 —— 实测 22 条样本都是 thinking+text+toolCall，
@@ -604,18 +544,6 @@ export function judgeEntries(entries, o, idx) {
         continue;
       }
       if (!inScope) continue;
-      if (b.type === "text" && typeof b.text === "string" && !isFoldedBlock(b) && bytesOf(b.text) > o.minBytes) {
-        const ft = foldText(b.text, o, "正文");
-					if (!ft) continue;
-					out.push({ entry: i, block: k, kind: KIND.BIG_TEXT, bytes: ft.saved, why: "本次检查范围内的长正文", preview: clip(b.text) });
-        continue;
-      }
-      if (b.type === "thinking" && typeof b.thinking === "string" && !isFoldedBlock(b) && bytesOf(b.thinking) > o.minBytes) {
-        const fh = foldText(b.thinking, o, "思考");
-					if (!fh) continue;
-					out.push({ entry: i, block: k, kind: KIND.BIG_THINKING, bytes: fh.saved, why: "老轮次的长思考", preview: clip(b.thinking) });
-        continue;
-      }
       if (b.type === "toolCall" && b.arguments && typeof b.arguments === "object" && !isFoldedBlock(b)) {
         const raw = JSON.stringify(b.arguments);
         if (bytesOf(raw) <= o.minBytes) continue;
@@ -846,20 +774,11 @@ export function measure(lines) {
   };
 }
 
-/**
- * 结构判据。expect 是可选的「预期减少量」——语义清理（thinking-only / ws-only / 死调用条目）
- * 与 user 合并**必然**减少条数，那不是损坏。不给 expect 时按「一条都不许少」判。
- *
- * 反例（2026-11-25 实测）：不给 expect 就用「user 条数不变」判，于是任何一次真实合并都红，
- * 红的理由却是「你删了东西」——判据把正当动作当成缺陷，人只能学会忽略它。
- */
+/** 结构判据独立于写盘前的逐条正文核对。用户条数和思考块数不接受减少量豁免。 */
 export function verify(before, after, expect = {}) {
   const checks = [
     ["坏行", after.bad === 0, after.bad],
-    // 只允许删除所选条目自带的思考块。
-    ["thinking 块数下降量 == 被删条目里的块数",
-      before.thinkBlocks - after.thinkBlocks === (expect.thinkRemoved ?? 0),
-      before.thinkBlocks + " → " + after.thinkBlocks + "，删掉的条目里带 " + (expect.thinkRemoved ?? 0) + " 块"],
+    ['thinking 块数不变', before.thinkBlocks === after.thinkBlocks, before.thinkBlocks + ' → ' + after.thinkBlocks],
     // 链上图片必须降到上限内（2026-11-26 事故补）。
     // 这条判的是「这次动作有没有真的把会话救回来」：折了 N 张但仍有 25 张，
     // 请求照样 400 —— 只数「折了几张」的判据会一路绿灯而会话依旧发不出去。
@@ -903,8 +822,7 @@ export function verify(before, after, expect = {}) {
     // 链尾判据只挡「原链尾还在、却不再是最后一条」——那说明行序被打乱，或东西被插到它后面。
     // 原链尾被删掉时链尾必然前移（删的就是最后一条），那不是损坏：user / assistant 条数已另判。
     ["链尾顺序不变", after.last === before.last || !after.idSet.has(before.last), before.last + " → " + after.last],
-    ["user 条数只减不增", after.users <= before.users, before.users + " → " + after.users],
-    ["user 减少量 == 合并数", before.users - after.users === (expect.usersMerged ?? 0), (before.users - after.users) + " vs " + (expect.usersMerged ?? 0)],
+    ['user 条数不变', after.users === before.users, before.users + ' → ' + after.users],
     ["assistant 减少量 == 语义删除数", before.asst - after.asst === (expect.asstRemoved ?? 0), (before.asst - after.asst) + " vs " + (expect.asstRemoved ?? 0)],
     ["assistant 条数只减不增", after.asst <= before.asst, before.asst + " → " + after.asst],
     // 新增两条（2026-11-25 移植时补的）：清理不能把会话改成另一个坏形状。
@@ -952,7 +870,7 @@ export function verify(before, after, expect = {}) {
  *
  * 摘空的处理：content 变成空数组时，这条消息对上下文零贡献，但**不在这里删**——
  * 那会让「块级操作」变成「条目级操作」，又混回去了。留给下一轮 pruneAll 的
- * zero-token / thinking-only 判据去认（它看的是空 content，能认出来）。
+ * zero-token 判据去认（它看的是空 content，能认出来）。
  */
 export function applyStripBlocks(lines, entries, chosen) {
   const byKey = new Map();
@@ -978,7 +896,12 @@ export function applyStripBlocks(lines, entries, chosen) {
     let changed = false;
     const kept = [];
     for (let k = 0; k < content.length; k += 1) {
-      if (byKey.has(i + ":" + k)) { stripped += 1; changed = true; continue; }
+      const kind = byKey.get(i + ':' + k)?.kind;
+      const block = content[k];
+      if (disposableBlock(block) && ((kind === KIND.STALE_IMAGE && block.type === 'image') ||
+          (kind === KIND.UNRESOLVED_TOOLCALL && block.type === 'toolCall'))) {
+        stripped += 1; changed = true; continue;
+      }
       kept.push(content[k]);
     }
     if (!changed) { out.push(lines[i]); continue; }
@@ -1136,9 +1059,7 @@ export function applyRemoval(lines, entries, chosen, protectedTail = []) {
   const parentOfDropped = new Map();
   let asstRemoved = 0;
   let usersRemoved = 0;
-  // 被删条目里的 thinking 块数。删「孤立思考」这类整条消息，块必然少一个 ——
-  // verify 的「thinking 块数不变」要把这部分算进去，否则合法删除会被判红（2026-11-26 实测 1103 → 1102）。
-  let thinkRemoved = 0;
+  const thinkRemoved = 0; // 兼容旧 CLI 的计数字段，不授予删除权限。
   for (const i of drop) {
     const e = entries[i];
     if (typeof e?.parentId === 'string' && e.parentId && !byId.has(e.parentId)) orphansDropped++;
@@ -1147,7 +1068,6 @@ export function applyRemoval(lines, entries, chosen, protectedTail = []) {
     // 只数**有内容**的 assistant：空壳本来就没进 asst 计数，数它会让「减少量 == 语义删除数」恒不平。
     if (e?.message?.role === "assistant" && !isEmptyContent(e.message.content)) asstRemoved += 1;
     if (e?.message?.role === "user") usersRemoved += 1;
-    if (Array.isArray(e?.message?.content)) for (const b of e.message.content) if (b?.type === "thinking") thinkRemoved += 1;
   }
   const resolve = (id) => {
     let cur = id; const guard = new Set();
@@ -1172,150 +1092,24 @@ export function applyRemoval(lines, entries, chosen, protectedTail = []) {
   return { lines: out, removed: drop.size, rewired, asstRemoved, usersRemoved, cascadedEdits, editsRevoked, thinkRemoved, orphansDropped };
 }
 
-/** 折叠类：块内缩成「头 + 尾 + 标记」，块本身保留。 */
-// 只合并本次删除产生的新相邻对。旧相邻消息可能是独立轮次或上下文恢复起点。
-function mergeProtection(entries, protectedTail = []) {
-  const preserve = referencedIds(protectedTail);
-  for (let i = 0; i < entries.length; i += 1) {
-    const e = entries[i];
-    if (e?.type === 'compaction') preserve.add(e.firstKeptEntryId);
-    if (e?.type === 'context_edit') preserve.add(e.targetId);
-    if (e?.message?.role === 'user' && entries[i - 1]?.message?.role === 'user'
-        && e.parentId === entries[i - 1].id) preserve.add(e.id);
-  }
-  return preserve;
-}
-
-export function mergeAdjacentUsers(lines, entries, preserve = new Set()) {
-  const byId = new Map();
-  for (let i = 0; i < entries.length; i += 1) {
-    const e = entries[i];
-    if (typeof e?.id === "string") byId.set(e.id, i);
-  }
-  const mergedAway = new Set();
-  const out = [];
-  let merged = 0;
-  for (let i = 0; i < entries.length; i += 1) {
-    const e = entries[i];
-    if (!e) { out.push(lines[i]); continue; }
-    if (e.message?.role !== 'user' || preserve.has(e.id) || typeof e.id !== 'string'
-        || typeof e.parentId !== 'string' || !out.length) { out.push(lines[i]); continue; }
-    const prev = parseEntries([out.at(-1)])[0];
-    if (prev?.message?.role === 'user' && prev.id === e.parentId) {
-      const blocks = content => typeof content === 'string' ? [{ type: 'text', text: content }] : content;
-      const left = blocks(prev.message.content);
-      const right = blocks(e.message.content);
-      if (!Array.isArray(left) || !Array.isArray(right)) { out.push(lines[i]); continue; }
-      prev.message.content = [...left, ...right];
-      // 时间戳保留较早的；其它字段不动。
-      out[out.length - 1] = JSON.stringify(prev);
-      mergedAway.add(e.id);
-      merged += 1;
-      continue;
-    }
-    out.push(lines[i]);
-  }
-  if (!merged) return { lines, merged: 0 };
-  // 被合并掉的那条可能还被别人当 parent：接到合并后的那一条上。
-  const rewired = [];
-  for (const line of out) {
-    let e;
-    try { e = JSON.parse(line); } catch { rewired.push(line); continue; }
-    if (typeof e?.parentId === "string" && mergedAway.has(e.parentId)) {
-      // 一路往上找到没有被合并掉的祖先
-      let cur = e.parentId;
-      const guard = new Set();
-      while (typeof cur === "string" && mergedAway.has(cur) && !guard.has(cur)) {
-        guard.add(cur);
-        const idx = byId.get(cur);
-        cur = idx === undefined ? null : entries[idx]?.parentId;
-      }
-      e.parentId = typeof cur === "string" ? cur : null;
-      rewired.push(JSON.stringify(e));
-    } else rewired.push(line);
-  }
-  // 同 applyRemoval：指向被合并掉的条目的 context_edit 已成死引用，一并删。
-  const cleaned = [];
-  let cascadedEdits = 0;
-  for (const line of rewired) {
-    let e;
-    try { e = JSON.parse(line); } catch { cleaned.push(line); continue; }
-    if (e?.type === "context_edit" && typeof e.targetId === "string" && mergedAway.has(e.targetId)) { cascadedEdits += 1; continue; }
-    cleaned.push(line);
-  }
-  return { lines: cleaned, merged, cascadedEdits };
-}
-
+/** 批量清理与手动勾选共享同一条路径，绝不合并用户消息。 */
 export function pruneAll(lines, entries, opts = {}, maxRounds = 5) {
-  const preserve = mergeProtection(entries);
-  let cur = lines;
-  let curEntries = entries;
-  let removed = 0;
-  let rewired = 0;
-  let stripped = 0;
-  let usersMerged = 0;
-  let cascaded = 0;
-  let asstRemoved = 0;
-  // 这两个数必须一起带出去：判据要用它们对账。
-  // 漏传时「删对了」会被判成损坏（2026-11-26 实测：prune-session 在这个口径上永远 FAIL）。
-  let editsRevoked = 0;
-  let thinkRemoved = 0;
-  let orphansDropped = 0;
-  let mergedLastRound = false;
-  let rounds = 0;
-  for (; rounds < maxRounds; rounds += 1) {
-    const anomalies = findAnomalies(curEntries, opts);
-    const chosen = anomalies.filter((a) => REMOVABLE.includes(a.kind));
-    // 摘块与删条目在同一轮里都要做：只做删条目会让「有正文 + 死调用」那种消息永远留在原地
-    // （它不是 REMOVABLE，只有那个块该走）。顺序：先摘块（不动行数）再删条目（动行数）。
-    const strippable = anomalies.filter((a) => a.block !== null && !REMOVABLE.includes(a.kind) && (a.kind === KIND.UNRESOLVED_TOOLCALL));
-    // 合并不算「改动」时也要看上一轮有没有合并过：连续三条 user 要两轮才能并干净
-    // （第一轮并 A+B，C 的 parentId 还指着 B；重连把它接到 A 之后，第二轮才认得出 A 与 C 相邻）。
-    // 2026-11-25 实测：只看 chosen/strippable 就 break，留下 1 对相邻 user，API 会 400。
-    if (!chosen.length && !strippable.length && !mergedLastRound) break;
-    if (rounds > 0) cascaded += chosen.length + strippable.length;
-    mergedLastRound = false;
-
-    if (strippable.length) {
-      const s = applyStripBlocks(cur, curEntries, strippable);
-      cur = s.lines;
-      stripped += s.stripped;
-      asstRemoved += s.emptied;
-      curEntries = parseEntries(cur);
-    }
-    if (chosen.length) {
-      const r = applyRemoval(cur, curEntries, chosen);
-      cur = r.lines;
-      removed += r.removed;
-      rewired += r.rewired;
-      asstRemoved += r.asstRemoved;
-      editsRevoked += r.editsRevoked || 0;
-      thinkRemoved += r.thinkRemoved || 0;
-      orphansDropped += r.orphansDropped || 0;
-      curEntries = parseEntries(cur);
-    }
-    // 多次删除可能连续产生新相邻对。
-    {
-      const m = mergeAdjacentUsers(cur, curEntries, preserve);
-      if (m.merged) {
-        cur = m.lines;
-        usersMerged += m.merged;
-        mergedLastRound = true;
-        curEntries = parseEntries(cur);
-      }
-    }
+  const totals = { removed: 0, rewired: 0, stripped: 0, usersMerged: 0, asstRemoved: 0, cascaded: 0,
+    rounds: 0, editsRevoked: 0, thinkRemoved: 0, orphansDropped: 0 };
+  for (; totals.rounds < maxRounds; totals.rounds++) {
+    const hits = findAnomalies(entries, opts).filter(a => REMOVABLE.includes(a.kind) || a.kind === KIND.UNRESOLVED_TOOLCALL);
+    if (!hits.length) break;
+    const cut = cutoffIndex(entries, opts.keepTurns ?? DEFAULTS.keepTurns);
+    const step = applyChosen(lines.slice(0, cut), entries.slice(0, cut), hits, entries.slice(cut));
+    if (!step.removed && !step.stripped) break;
+    if (totals.rounds) totals.cascaded += hits.length;
+    for (const key of Object.keys(totals)) if (key in step) totals[key] += step[key];
+    lines = step.lines.concat(lines.slice(cut));
+    entries = parseEntries(lines);
   }
-  return { lines: cur, removed, rewired, stripped, usersMerged, asstRemoved, cascaded, rounds, editsRevoked, thinkRemoved, orphansDropped };
+  return { lines, ...totals };
 }
 
-/**
- * 按**用户勾选**执行：只动 chosen 里点的那些，不自己找新异常。
- *
- * 与 pruneAll 的分工：pruneAll 是「全自动清一遍」（CLI 用），这个是「照勾选执行」（界面用）。
- * 界面里人勾了 3 条却删了 50 条，是不可接受的——所以这里绝不重新判断异常，
- * 唯一会连带发生的是两件**结构必需**的事：级联删死引用（在 applyRemoval 内）、
- * 合并本次删除产生的相邻 user。保护段只用于检查引用，不参与修改。
- */
 export function applyChosen(lines, entries, chosen, protectedTail = []) {
   let cur = lines;
   let ce = entries;
@@ -1324,7 +1118,7 @@ export function applyChosen(lines, entries, chosen, protectedTail = []) {
   let rewired = 0;
   let cascadedEdits = 0;
   let editsRevoked = 0;
-  let usersMerged = 0;
+  const usersMerged = 0;
   let asstRemoved = 0;
   let thinkRemoved = 0;
   let orphansDropped = 0;
@@ -1348,18 +1142,7 @@ export function applyChosen(lines, entries, chosen, protectedTail = []) {
     thinkRemoved += r.thinkRemoved || 0;
       orphansDropped += r.orphansDropped || 0;
     editsRevoked += r.editsRevoked || 0;
-    ce = parseEntries(cur);
   }
-  const preserve = removed ? mergeProtection(entries, protectedTail) : null;
-  for (let round = 0; preserve && round < 5; round += 1) {
-    const m = mergeAdjacentUsers(cur, ce, preserve);
-    if (!m.merged) break;
-    cur = m.lines;
-    usersMerged += m.merged;
-    ce = parseEntries(cur);
-  }
-  // editsRevoked 必须透传：/api/apply 要把它交给 verify，否则「有意撤销」被当成「损坏」，
-  // 整批 context_edit 清理都会被拒（2026-11-26 e2e 实测：报「有意撤销 0 条」而实际撤了几千条）。
   return { lines: cur, stripped, removed, rewired, cascadedEdits, usersMerged, asstRemoved, editsRevoked, thinkRemoved, orphansDropped };
 }
 
@@ -1367,7 +1150,7 @@ export function applyFold(lines, entries, chosen, opts = {}) {
   const o = { ...DEFAULTS, ...opts };
   const byKey = new Map();
   for (const a of chosen) {
-    if (a.block === null || !FOLDABLE.includes(a.kind)) continue;
+    if (!FOLDABLE.includes(a.kind) || (a.kind === KIND.SUMMARY ? a.block !== -1 : !(a.block >= 0 && Number.isInteger(a.block)))) continue;
     const k = a.entry + ":" + a.block;
     if (!byKey.has(k)) byKey.set(k, a);
   }
@@ -1379,7 +1162,7 @@ export function applyFold(lines, entries, chosen, opts = {}) {
   for (let i = 0; i < entries.length; i += 1) {
     const e = entries[i];
     if (byKey.has(i + ':-1') && superseded.has(e?.id)) {
-      const next = foldText(e.summary, o, '正文')?.next;
+      const next = foldText(e.summary, o, '旧摘要')?.next;
       if (next) {
         const line = JSON.stringify({ ...e, summary: next });
         bytes += bytesOf(lines[i]) - bytesOf(line);
@@ -1395,21 +1178,12 @@ export function applyFold(lines, entries, chosen, opts = {}) {
       const a = byKey.get(i + ":" + k);
       if (!a) continue;
       const b = content[k];
+      if (!disposableBlock(b) || (a.kind === KIND.BIG_TOOLCALL ? b.type !== 'toolCall' || !b.arguments : b.type !== 'image')) continue;
       // 超上限的图片与重复图走同一条路：把 data 换成 1x1 占位并记 foldedFrom。
       // 块类型仍是 image，所以结构不变；模型下一轮看到的是「一张极小图」，不再是几百 KB。
       if (a.kind === KIND.DUP_IMAGE || a.kind === KIND.IMAGE_OVERFLOW) {
         content[k] = { ...b, data: DOT_PNG, mimeType: "image/png", foldedFrom: b.data.length };
         changed = true; folded += 1; continue;
-      }
-      if (a.kind === KIND.BIG_TEXT) {
-        const next = foldText(b.text, o, "正文")?.next;
-        if (next) { content[k] = { ...b, text: next, foldedFrom: String(b.text).length }; changed = true; folded += 1; }
-        continue;
-      }
-      if (a.kind === KIND.BIG_THINKING) {
-        const next = foldText(b.thinking, o, "思考")?.next;
-        if (next) { content[k] = { ...b, thinking: next, foldedFrom: String(b.thinking).length }; changed = true; folded += 1; }
-        continue;
       }
       if (a.kind === KIND.BIG_TOOLCALL) {
         const args = {};
@@ -1497,7 +1271,87 @@ export function assertSessionRevision(file, expected) {
   }
 }
 
-/** Keep the original until a complete backup and replacement are on disk. */
+// 只认明确的协议块；混入 text 或扩展字段的块不能按工具或图片清除。
+function disposableBlock(b) {
+  if (!b || typeof b !== 'object') return false;
+  const fields = b.type === 'image' && typeof b.data === 'string' ? imageFields
+    : b.type === 'toolCall' && typeof b.id === 'string' ? callFields : null;
+  return fields !== null && Object.keys(b).every(key => fields.has(key));
+}
+const imageFields = new Set(['type', 'data', 'mimeType', 'foldedFrom']);
+const callFields = new Set(['type', 'id', 'name', 'arguments', 'thoughtSignature', 'partialJson', 'foldedFrom']);
+
+// 保留每条记录，不按 id 去重。覆盖层不能替原文作证，原文也不能替覆盖层作证。
+const emptyShell = e => e?.type === 'message' && e.message?.role === 'assistant' &&
+  Array.isArray(e.message.content) && !e.message.content.length && !('text' in e.message) && !('text' in e) && !('content' in e);
+const deadCallShell = e => e?.type === 'message' && e.message?.role === 'assistant' &&
+  !('text' in e.message) && !('text' in e) && !('content' in e) && Array.isArray(e.message.content) && e.message.content.length > 0 &&
+  e.message.content.every(b => b?.type === 'toolCall' && disposableBlock(b));
+
+// 在已通过解析的 JSON 中，只有字符串后接冒号才是对象键。跳过字符串内部的转义字符。
+function objectKeyCount(line) {
+  let count = 0;
+  for (let i = 0; i < line.length; i++) {
+    if (line[i] !== '"') continue;
+    while (++i < line.length && line[i] !== '"') if (line[i] === '\\') i++;
+    while (line[i+1] === ' ' || line[i+1] === '\t') i++;
+    if (line[i+1] === ':') count++;
+  }
+  return count;
+}
+
+function* protectedRecords(lines) {
+  const hidden = new Set();
+  const targets = new Set();
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    let e;
+    try { e = JSON.parse(line); } catch { yield ['opaque', line]; continue; }
+    if (!e || typeof e !== 'object' || Array.isArray(e)) { yield ['opaque', line]; continue; }
+    // JSON.parse 对同名键只留最后一个。若字段计数不符，不能重序列化而丢掉前一份正文。
+    if (objectKeyCount(line) !== objectKeyCount(JSON.stringify(e))) { yield ['opaque', line]; continue; }
+    if (e.type === 'context_edit') {
+      if (e.message || 'content' in e || 'text' in e) yield ['unknown', e.id, e.message, e.content, e.text];
+      if (e.replacement === null) { hidden.add(e.targetId); continue; }
+      hidden.delete(e.targetId);
+      const value = e.replacement;
+      yield ['edit', e.id, e.targetId, value && typeof value === 'object' && Array.isArray(value.content)
+        ? { ...value, content: stripThinkingSignatures(value.content) } : value];
+    } else if (e.type === 'message' || 'message' in e || 'content' in e || 'text' in e || 'role' in e) {
+      const m = e.message;
+      if (m?.role === 'system' && e.type === 'message' && !('role' in e) && !('content' in e) && !('text' in e)) continue;
+      if (!m || !['user','assistant','toolResult'].includes(m.role) || e.type !== 'message') {
+        yield ['unknown', e.id, m, e.content, e.role, e.text];
+        continue;
+      }
+      const content = Array.isArray(m.content) ? stripThinkingSignatures(m.content.filter(b => !disposableBlock(b))) : m.content;
+      if (m.role === 'assistant' && Array.isArray(content) && !content.length && !('text' in m) && !('text' in e) && !('content' in e)) continue;
+      targets.add(e.id);
+      yield ['message', e.id, { ...m, content }, e.content, e.text];
+    }
+  }
+  // 允许清除缺失目标的空编辑和重复的隐藏标记，但不能新增隐藏或取消原有隐藏。
+  for (const id of targets) if (hidden.has(id)) yield ['hidden', id];
+}
+
+export function assertMessageBodiesPreserved(beforeLines, afterLines) {
+  const next = protectedRecords(afterLines);
+  const reject = () => { throw Object.assign(new Error('正文保护：内容、顺序或覆盖状态变化，拒绝写盘'), {code:'MESSAGE_BODY_CHANGE'}); };
+  for (const previous of protectedRecords(beforeLines)) {
+    const candidate = next.next();
+    if (candidate.done) reject();
+    const current = candidate.value;
+    // restore-thinking 可为原先完全没有思考块的消息补回明确的思考块。
+    if (previous[0] === 'message' && current[0] === 'message' && Array.isArray(previous[2].content) &&
+        Array.isArray(current[2].content) && !previous[2].content.some(b => b?.type === 'thinking')) {
+      current[2].content = current[2].content.filter(b => !(b?.type === 'thinking' && typeof b.thinking === 'string' && !('text' in b)));
+    }
+    if (!isDeepStrictEqual(previous, current)) reject();
+  }
+  if (!next.next().done) reject();
+}
+
+
 export function writeWithBackup(file, lines, backupDir, expected = sessionFileRevision(file), beforeReplace = () => {}) {
   assertSessionRevision(file, expected);
   mkdirSync(backupDir, { recursive: true });
@@ -1506,6 +1360,8 @@ export function writeWithBackup(file, lines, backupDir, expected = sessionFileRe
   try {
     const next = join(temp, "replacement");
     writeFileSync(next, lines.join("\n") + "\n", { flag: "wx", mode: expected.mode, flush: true });
+    const readLines = path => new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(path)).split(/\r?\n/);
+    assertMessageBodiesPreserved(readLines(file), readLines(next));
     assertSessionRevision(file, expected);
     copyFileSync(file, bk, constants.COPYFILE_EXCL);
     if (statSync(bk, { bigint: true }).size !== expected.size) throw new Error("备份大小与原件不符：" + bk);

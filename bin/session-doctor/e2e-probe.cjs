@@ -228,7 +228,7 @@ app.whenReady().then(async () => {
 		await wait(500);
 		result.res.scrolled = await read();
 
-		await step("clickFile1", "(() => { const c = document.querySelectorAll('.card')[1]; if (c) c.click(); return null; })()");
+		await step("clickFile1", "(() => { const c = [...document.querySelectorAll('.card:not(.summary)')].find(e => e.textContent.includes('可删')); if (c) c.click(); return null; })()");
 		await wait(600);
 		result.res.afterCardClick = await read();
 

@@ -43,7 +43,9 @@ try {
       const id = 'e' + rows.length;
       const parentId = rows.length ? 'e' + (rows.length - 1) : null;
       const text = role === 'user' ? '问' + i : '答' + i + 'a'.repeat(50000);
-      rows.push(JSON.stringify({type:'message',id,parentId,message:{role,content:[{type:'text',text}]}}));
+      const content = [{type:'text',text}];
+      if (role === 'assistant') content.push({ type:'image', data:'YWJj', mimeType:'image/png' });
+      rows.push(JSON.stringify({type:'message',id,parentId,message:{role,content}}));
     }
   }
   const original = rows.join('\n') + '\n';
@@ -74,7 +76,9 @@ try {
   const stale = await apply([all.slim.at(-1)]);
   ok('跳过区选择已失效', stale.stale && readFileSync(path,'utf8') === original);
   const result = await apply(file.slim);
-  ok('只折前两轮，后面 3 轮原样保留', result.folded === 2 && readFileSync(path,'utf8').endsWith(rows.slice(4).join('\n')+'\n'), result.reason);
+  const after = readFileSync(path,'utf8').trimEnd().split('\n');
+  ok('只摘前两轮图片，所有正文和后三轮记录原样保留', result.ok && result.stripped === 2 && after.length === rows.length &&
+    rows.every((line,i) => i >= 4 ? line === after[i] : JSON.parse(line).message.content[0].text === JSON.parse(after[i]).message.content[0].text), result.reason);
 } finally {
   if (!server.reused) await server.close();
   rmSync(DIR, { recursive: true, force: true });

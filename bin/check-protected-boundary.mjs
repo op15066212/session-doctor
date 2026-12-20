@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { canExecute } from './session-doctor/kinds.js';
 import { measure } from './lib/session-fix.mjs';
 
 const root = mkdtempSync(join(tmpdir(), 'doctor-boundary-'));
@@ -34,37 +35,28 @@ try {
       const scan = await fetch(url + 'scan?keepTurns=' + keepTurns);
       const info = (await scan.json()).find(f => f.path === file);
       const picks = info.anomalies.filter(a => a.kind === 'whitespace-only');
-      assert.equal(picks.length, scenario === 'safe' ? 1 : 0);
+      assert.equal(picks.length, 1, "空白正文只能以信息项显示");
+      assert.equal(canExecute(picks[0]), false);
       // 先按全范围扫描，模拟用户改动保护轮数前保存的旧选择。
       const full = await (await fetch(url + 'scan?keepTurns=0')).json();
       const old = full.find(f => f.path === file).anomalies.filter(a => a.kind === 'whitespace-only');
       assert.equal(old.length, 1);
-      const res = await fetch(url + 'apply', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: file, keepTurns, entries: scenario === 'safe' ? picks : old }) });
+      const res = await fetch(url + "apply", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: file, keepTurns, entries: scenario === "safe" ? picks : old }) });
       const result = await res.json();
-      const after = readFileSync(file, 'utf8');
-      if (scenario !== 'safe') {
-        assert.equal(result.ok, false, JSON.stringify(result));
-        assert.equal(result.stale, true);
-        assert.match(result.reason, /重新扫描/);
-        assert.equal(after, original);
-      } else {
-        assert.equal(result.ok, true, JSON.stringify(result));
-        assert.equal(result.removed, 1);
-        assert.equal(after, lines.filter((_, i) => entries[i].id !== 'b').join('\n') + '\n');
-        assert.ok(readdirSync(backup).some(dir => {
-          try { return readFileSync(join(backup, dir, info.name), 'utf8') === original; } catch { return false; }
-        }));
-      }
+      const after = readFileSync(file, "utf8");
+      assert.equal(result.removed, 0, JSON.stringify(result));
+      assert.equal(result.backup, null);
+      assert.equal(after, original, "不允许删改正文，原始 JSONL 必须逐字保留");
       assert.equal(measure(after.trimEnd().split('\n')).orphan, 0);
     }
   }
-  console.log('PASS 跨轮引用拒绝写入；无引用的选择仍可清理、备份及保留受保护记录');
+  console.log('PASS 无论保护轮数和引用关系如何，空白正文均不可删除');
   // 被压缩链穿过，但不是 firstKeptEntryId 的两条无效编辑，应能一次删除并重接。
   const rows = [
     { type: 'message', id: 'u', parentId: null, message: {role:'user', content:'before'} },
     { type: 'context_edit', id: 'd1', parentId: 'u', targetId: 'gone', replacement: null },
-    { type: 'context_edit', id: 'd2', parentId: 'd1', targetId: 'gone2', replacement: {role:'assistant',content:'old'} },
+    { type: 'context_edit', id: 'd2', parentId: 'd1', targetId: 'gone2', replacement: null },
     { type: 'message', id: 'a', parentId: 'd2', message: {role:'assistant', content:'answer'} },
     { type: 'compaction', id: 'c', parentId: 'a', firstKeptEntryId: 'u', summary: 'summary' },
   ];
@@ -119,7 +111,7 @@ try {
   const boundaryApply = async (pick,keepTurns) => (await fetch(url+'apply',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({path:boundaryFile,entries:[pick],keepTurns})})).json();
   const unprotected = await boundaryScan(2);
-  const call = unprotected.anomalies.find(a=>a.entry===1 && a.kind==='thinking-only');
+  const call = unprotected.anomalies.find(a=>a.entry===1 && a.kind==='dead-call-only');
   assert.ok(call);
   const locked = await boundaryScan(3);
   assert.equal(locked.anomalies.some(a=>a.entry===1),false);

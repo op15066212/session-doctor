@@ -14,19 +14,15 @@
  */
 import { spawn, spawnSync } from "node:child_process";
 import { findElectron } from "./lib/electron-env.mjs";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync, statSync, copyFileSync } from "node:fs";
-import { dirname, join, basename } from "node:path";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { homedir } from "node:os";
-import { createRequire } from "node:module";
+
 // session-doctor 的会话根目录是模块级常量，由 SESSION_DOCTOR_DIR 在 import 时读取。
 // 所以这里**不能用静态 import**：判据要在临时副本上跑，环境变量必须先设。
 // 为什么必须在副本上跑（2026-11-25 修）：删/折的判据只有真写盘才测得到，
 // 而那会动用户真实会话 —— 判据拿真东西练手违反了「不可逆先停」。
-const HERE = dirname(fileURLToPath(import.meta.url));
 const HEADFUL = process.argv.includes("--headful");
-
-
 
 // 探针是独立文件（bin/session-doctor/e2e-probe.cjs）：嵌在字符串里要转义模板反引号，
 // 第一次写就生成了一份语法坏的内容，Electron 直接 exit -1 且无任何输出（2026-11-25 实测）。
@@ -65,63 +61,19 @@ if (syntax.status !== 0) {
 }
 writeFileSync(join(dir, "main.cjs"), probeSrc);
 
-
-// ── 沙箱：判据在**副本**上跑 ──
-// 复制最小的两个真实会话进临时目录，再让服务只扫这个目录。
-// 这样「执行」是真写盘：能验到备份、结构判据、日志顺序；而用户的真实会话一个字节都没动。
+// 只对合成文件写盘，真实会话由 check-verify-on-real 只读检查。
 const sandbox = join(dir, "files");
 const backup = join(dir, "backups");
 
 mkdirSync(sandbox, { recursive: true });
 mkdirSync(backup, { recursive: true });
 
-const SESSIONS = join(homedir(), ".pi", "agent", "sessions");
-const seeds = [];
-if (existsSync(SESSIONS)) {
-	for (const proj of readdirSync(SESSIONS)) {
-		const p = join(SESSIONS, proj);
-		let st;
-		try { st = statSync(p); } catch { continue; }
-		if (!st.isDirectory() || proj === "subagent-artifacts") continue;
-		for (const f of readdirSync(p)) {
-			if (!f.endsWith(".jsonl")) continue;
-			const full = join(p, f);
-			try { seeds.push({ full, size: statSync(full).size }); } catch { /* 忽略 */ }
-		}
-	}
-}
-seeds.sort((a, b) => a.size - b.size);
-for (const s of seeds.slice(0, 2)) copyFileSync(s.full, join(sandbox, basename(s.full)));
-if (!seeds.length) {
-	console.log("跳过：本机没有可复制的会话文件（判据要在副本上跑，不拿真东西练手）。");
-	process.exit(0);
-}
-/**
- * 合成样本：**可控的**异常集。
- *
- * 为什么需要它：真实会话副本是干净的文件（实测复制的两个最小会话异常 0 条），
- * 于是「勾选 → 执行 → 数字下降」这条链路在沙箱里根本走不到 —— 判据全绿但什么都没测。
- * 这一份按 pi 的真实结构造，五种异常各一条，apply 后必须消失。
- *   dup-system    系统 prompt 存了两份（只留最后一份）
- *   big-text      老轮次的大正文（留头尾折叠）
- *   zero-token    assistant 空 content + totalTokens 0
- *   thinking-only 只有思考、没正文没工具调用
- *   ws-only       只有空白文本
- * 后面跟多轮正常问答，让候选落在保护范围之外。
- */
 function makeFixture() {
 	const t = "2026-01-01T00:00:00.000Z";
 	const lines = [];
 	let prev = null;
 	let n = 0;
-	/**
-	 * push = 一条消息；可能顺带追加一条「上下文改写账本」（context_edit）。
-	 *
-	 * 为什么要在样本里造它（2026-11-26 用户实测的形状）：某插件给**每条** assistant 追一条
-	 * 「同一条消息的复制，只有 thinking 被截短」的记录，单文件 12.4 万条 / 305MB。
-	 * 界面对它的处理与别的异常不同：超过 200 条会聚合成一行、执行时按类全清。
-	 * 不造这个形状，聚合与 all:true 两条路径一条都测不到。
-	 */
+	// 带正文的覆盖记录不属于可删项目。
 	const push = (role, content, usage, opts = {}) => {
 		const id = "fx" + String(++n).padStart(4, "0");
 		const m = { role, content, ...opts.metadata };
@@ -138,13 +90,15 @@ function makeFixture() {
 	};
 	const sys = "You are a test assistant. ".repeat(40);
 	push("system", sys);
-	push("assistant", [{ type: "text", text: "老轮次的大正文。".repeat(2000) }]);   // ≈ 20KB，会被折
+	push("assistant", [{type:'toolCall',id:'test-call',name:'write',arguments:{data:'z'.repeat(20000)}}]);
+	push("toolResult", [{type:'text',text:'ok'}], null, {metadata:{toolCallId:'test-call'}});
+	push("assistant", [{ type: "text", text: "老轮次的大正文。".repeat(2000) }]);   // ≈ 20KB，完整保留
 	push("user", [{ type: "image", data: "YWJj", mimeType: "image/png" }]);
 	push("assistant", [{ type: "thinking", thinking: "暂存思考", thinkingSignature: "fixture-signature" }, { type: "text", text: "图片已收到" }], null,
 		{ metadata: { api: "openai-completions", provider: "openai", model: "gpt-4" } });
 	for (let i = 0; i < 40; i += 1) {
 		push("user", [{ type: "text", text: "问 " + i }]);
-		// 每条 assistant 后跟一条改写账本 → 40 条 < CAP(200)，逐条列出；再加 250 条专门测聚合。
+		// 带正文的改写记录不得变成可清理项。
 		push("assistant", [{ type: "text", text: "答 " + i }], { input: 10, output: 5, totalTokens: 15 }, { ce: true });
 	}
 	push("system", sys);                                                           // 重复快照 → 删前一份
@@ -154,15 +108,14 @@ function makeFixture() {
 	push("assistant", [{ type: "text", text: "   " }]);                            // ws-only
 	push("user", [{ type: "text", text: "结束" }]);
 	push("assistant", [{ type: "text", text: "好。" }], { input: 5, output: 2, totalTokens: 7 });
-	// 再灌 250 条改写账本（> CAP=200）→ 扫描必须把它们聚合成**一行**，
-	// 而不是让界面去列 250 行、让请求体去装 250 个下标。
-	for (let i = 0; i < 250; i += 1) {
-		// ce: true 必传：这批的形状必须是「target 带 thinking、replacement 是它的复制（thinking 被截短）」，
-		// 那才是 CONTEXT_EDIT 判 dup 的条件。不传就只是 250 条普通消息，聚合那条判据永远拿不到 >200 条同类。
-		push("assistant", [{ type: "thinking", thinking: "思考 " + i + " ".repeat(40) }, { type: "text", text: "正文 " + i }], { input: 5, output: 5, totalTokens: 10 }, { ce: true });
+	// 非正文空标记超过聚合阈值，检验批量选择和逐条清理。
+	for (let i = 0; i < 250; i++) {
+		const id = 'dangling' + i;
+		lines.push(JSON.stringify({type:'context_edit',id,parentId:prev,targetId:'missing'+i,replacement:null}));
+		prev = id;
 	}
 	// 在旧样本后追加 3 轮，验证默认保护范围。
-	// 上面那 250 条改写账本必须落在保护区之外 —— 否则整批被挡掉，聚合那条判据永远拿不到样本。
+	// 上面那 250 条空标记必须落在保护区之外 —— 否则整批被挡掉，聚合那条判据永远拿不到样本。
 	for (let i = 0; i < 3; i += 1) {
 		push("user", [{ type: "text", text: "最新第 " + (i + 1) + " 轮" }]);
 		// 每一轮都放一条超长正文：它在旧行为下会被判成 big-text 出现在界面上，
@@ -174,7 +127,8 @@ function makeFixture() {
 const fixtureText = makeFixture();
 writeFileSync(join(sandbox, "2026-01-01T00-00-00-000Z_00000000-fixture0001.jsonl"), fixtureText);
 console.log("合成样本：" + (fixtureText.split("\n").length - 1) + " 行，context_edit " + (fixtureText.match(/"type":"context_edit"/g) || []).length + " 条");
-console.log("沙箱：" + join(dir, "files") + "（" + Math.min(2, seeds.length) + " 个会话副本）");
+// 第二个文件没有候选，单文件计数不能借用顶栏总数。
+writeFileSync(join(sandbox, 'clean.jsonl'), JSON.stringify({type:'message',id:'u',parentId:null,message:{role:'user',content:'保留'}})+'\n');
 
 process.env.SESSION_DOCTOR_DIR = sandbox;
 process.env.SESSION_DOCTOR_BACKUP = backup;
@@ -238,12 +192,10 @@ t("扫描完成后状态点变绿", String(res.afterScan.dot || "").includes("ok
 t("扫描完成显示时间戳与耗时", /\d\d:\d\d:\d\d · \d+\.\ds/.test(res.afterScan.stamp || ""), res.afterScan.stamp);
 
 // ── 聚合：同类超过 200 条只出一行 ──
-// 用户实测：单文件 12.4 万条改写账本。逐条返回 = 15MB JSON、界面列 12 万行，
-// 而人真正要做的只有「全清掉」。聚合是一行 ×282，且带 count。
 {
 	const kinds = res.afterScan.rowKinds || [];
-	const dupRows = kinds.filter((k) => k === "改写账本").length;
-	t("同类超 200 条聚合成一行", dupRows === 1, "改写账本行数 " + dupRows + "（应为 1）· 视口内种类=" + (res.afterScan.rowKinds || []).join(" | ").slice(0, 200));
+	const dupRows = kinds.filter((k) => k === "悬空编辑").length;
+	t("同类超 200 条聚合成一行", dupRows === 1, "悬空编辑行数 " + dupRows + "（应为 1）· 视口内种类=" + (res.afterScan.rowKinds || []).join(" | ").slice(0, 200));
 	t("落在最近 3 个大轮内的项：界面上一处都没有", res.afterScan.recentMarkerHits === 0,
 		"命中 " + res.afterScan.recentMarkerHits + " 处（应为 0）");
 	t("聚合行显示真实条数", /×\d+/.test(String(res.afterScan.log || "")) || res.afterScan.rowCount > 0,
@@ -283,7 +235,7 @@ t("勾选全部可删后顶栏有数字", Number(res.afterPickRemove.nPick) > 0,
 t("勾选后执行按钮可用", res.afterPickRemove.applyDisabled === false, "btnApply=" + res.afterPickRemove.btnApplyId + " ids=" + String(res.afterPickRemove.actIds).slice(0, 160) + " nPick=" + res.afterPickRemove.nPick);
 t("全不选后顶栏归零", res.afterClear.nPick === "0", res.afterClear.nPick);
 t("全不选后执行按钮禁用", res.afterClear.applyDisabled === true);
-// 2026-12-11 口径统一：勾一条聚合行代表一整批（如改写账本 250 条），已勾选按真实条数显示。
+// 2026-12-11 口径统一：勾一条聚合行代表一整批（如悬空编辑 250 条），已勾选按真实条数显示。
 // 判据改成「勾上之后数字变正」，并把具体值打出来，弱化到「点了有效」，强化的部分在下面的执行判据里。
 t("单条勾选生效", Number(res.afterOnePick.nPick) >= 1, res.afterOnePick.nPick);
 
@@ -291,7 +243,7 @@ t("单条勾选生效", Number(res.afterOnePick.nPick) >= 1, res.afterOnePick.nP
 t("点执行弹出确认框", res.afterApplyClick.dlgOpen === true);
 t("取消后确认框关闭", res.afterCancel.dlgOpen === false);
 t("确认框列出实际删除动作", /删除条目 [1-9]/.test(res.applyDlg.dlgText));
-t("全选确认框区分原图、正文和签名", ["移除原图", "折叠内容", "清理思考签名"].every(label => res.allActionsDlg.dlgText.includes(label)));
+t("全选确认框区分原图、参数和签名", ["移除原图", "折叠内容", "清理思考签名"].every(label => res.allActionsDlg.dlgText.includes(label)));
 
 // ── 部分失败：必须是警告条，不能冒充「连不上」──
 // 用户实测的形状：某文件结构判据不过（悬空 context_edit:54），界面却显示「连不上本地服务」+ 红点。
@@ -331,6 +283,7 @@ const cardNums = (text) => {
 		rem: Number((t.match(/可删 (\d+)/) || [0, 0])[1]),
 		fold: Number((t.match(/可折 (\d+)/) || [0, 0])[1]) + Number((t.match(/可移除块 (\d+)/) || [0, 0])[1]),
 		rel: Number((t.match(/可接 (\d+)/) || [0, 0])[1]),
+		report: Number((t.match(/仅提示 (\d+)/) || [0, 0])[1]),
 		clean: Number((t.match(/可清 (\d+)/) || [0, 0])[1]),
 	};
 };
@@ -351,7 +304,7 @@ const WHY_NOT_ROWS = "（rows 是视口内的行数，虚拟化会少渲）";
 	// 2026-12-11 口径统一：聚合行按真实条数计，所以比较对象是顶栏异常数（totals），
 	// 不再是视口里的行数 —— 那是行数口径的旧产物。
 	const n = Number(res.afterScan.nAnom);
-	const ok1 = sum.rem + sum.fold + sum.rel + sum.clean === n;
+	const ok1 = sum.rem + sum.fold + sum.rel + sum.clean + sum.report === n;
 	if (!ok1) bad1 = 1;
 	detail += "汇总卡 " + sum.rem + "+" + sum.fold + "+" + sum.rel + "+" + sum.clean + (ok1 ? " == " : " != ") + "条 " + n +
 		" （顶栏异常）";
@@ -363,10 +316,11 @@ const WHY_NOT_ROWS = "（rows 是视口内的行数，虚拟化会少渲）";
 {
 	const sel = res.afterCardClick;
 	const sc = cardNums(sel && sel.selCardMeta);
-	const n = Number((sel && sel.selCardMeta !== undefined) ? (sel.nAnom || 0) : 0);
-	if (!(sel && n > 0)) {
-		detail += "；单文件视图无行，跳过";
-	} else if (sc.rem + sc.fold + sc.rel + sc.clean !== n) {
+	const n = Number(res.afterScan.nAnom); // 另一张卡是无异常对照组。
+	if (!sel?.selCardMeta) {
+		bad2 = 1;
+		detail += "；未选中样本卡片";
+	} else if (sc.rem + sc.fold + sc.rel + sc.clean + sc.report !== n) {
 		bad2 = 1;
 		detail += "；选中卡 " + sc.rem + "+" + sc.fold + "+" + sc.rel + "+" + sc.clean + " != " + n + " 条" + WHY_NOT_ROWS;
 	} else {
@@ -452,6 +406,13 @@ t("全不选连点两次归零",
 		} catch (e) { reds = ["响应读不出：" + e.message]; }
 		t("真实 /apply 无红项", reds.length === 0, reds.slice(0, 3).join(" | ") || "无");
 	}
+	const bodyRows = raw => raw.trimEnd().split('\n').map(JSON.parse).flatMap(e=>{
+		const m = e.message ?? e.replacement;
+		if (!m || !Array.isArray(m.content)) return [];
+		return m.content.filter(b=>b.type==='text').map(b=>[e.id,m.role,b.text]);
+	});
+	const saved = readFileSync(join(sandbox, '2026-01-01T00-00-00-000Z_00000000-fixture0001.jsonl'),'utf8');
+	t('实际批量写盘保留每条正文和覆盖文本的内容、数量与顺序',JSON.stringify(bodyRows(saved))===JSON.stringify(bodyRows(fixtureText)));
 	t("真执行写盘成功", iDone >= 0, log.slice(0, 120));
 	// 日志是累加的（2026-11-26 用户要求「日志一直累加才对」），「扫描完成」会出现多次；
 	// 判的是「执行结果之后紧跟着有一次重扫」，而不是「全局第一次扫描完成在它后面」。
