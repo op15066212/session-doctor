@@ -11,7 +11,7 @@ import { copyFileSync, realpathSync, mkdtempSync, mkdirSync, writeFileSync, rmSy
 import { spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
-import { isBundledApp, findElectron } from "./lib/electron-env.mjs";
+import { isBundledApp, findElectron, findBuildRuntime } from "./lib/electron-env.mjs";
 
 let failed = 0;
 const t = (label, ok, detail) => {
@@ -42,6 +42,12 @@ try {
 	t("好样本能被当成运行时", findElectron(path.join(plainDir, exeName)).exe === path.join(plainDir, exeName));
 
 	// 环境变量指向不存在的文件：不许静默回退到别的运行时（那会让人以为配置生效了）
+	writeFileSync(path.join(bundledDir, "version"), "43.8.7");
+	t("打包拒绝已绑定应用的目录", !findBuildRuntime(bundledDir).exe);
+	t("打包不回退到其他目录", !findBuildRuntime(path.join(tmp, "missing")).exe);
+	t("可启动但缺少版本文件时不能打包", !findBuildRuntime(plainDir).exe);
+	writeFileSync(path.join(plainDir, "version"), "43.8.7");
+	t("打包接受显式指定的纯发行目录", findBuildRuntime(plainDir).exe === path.join(plainDir, exeName));
 	const r2 = findElectron(path.join(tmp, "nope", exeName));
 	t("指向不存在的文件时报原因", r2.exe === null && /不存在/.test(String(r2.reason)), r2.reason || "");
 	// 用离线假发行目录验证绑定行为；不启动窗口，不接触当前 vendor。

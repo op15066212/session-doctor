@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { layout, verifyLayout } from "./layout.mjs";
+import { findBuildRuntime } from "../../bin/lib/electron-env.mjs";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "../..");
 const APP = path.join(HERE, "app");
@@ -24,13 +25,12 @@ if (process.argv.includes("--layout")) process.exit(0);
 let builder;
 try { builder = createRequire(import.meta.url)("electron-builder"); }
 catch { console.error("Install build-only dependencies: npm --prefix tools/session-doctor-installer ci"); process.exit(2); }
-const candidates = [process.env.SESSION_DOCTOR_ELECTRON_DIST,
-  path.join(ROOT, "tools/session-doctor-desktop/vendor/electron"),
-  path.join(os.homedir(), "src/PiDeck/jump-rw2/node_modules/electron/dist"),
-  path.join(os.homedir(), "src/PiDeck/v099/node_modules/electron/dist"),
-  path.join(os.homedir(), "AppData/Roaming/npm/node_modules/electron/dist")].filter(Boolean);
-const electronDist = candidates.find(p => fs.existsSync(path.join(p, "electron.exe")) && fs.existsSync(path.join(p, "version")));
-if (!electronDist) { console.error("Set SESSION_DOCTOR_ELECTRON_DIST to a complete Electron dist directory"); process.exit(2); }
+const runtime = findBuildRuntime();
+if (!runtime.exe) {
+  console.error("Set SESSION_DOCTOR_ELECTRON_DIST to a pure Electron dist directory:", runtime.reason);
+  process.exit(2);
+}
+const electronDist = path.dirname(runtime.exe);
 const electronVersion = fs.readFileSync(path.join(electronDist, "version"), "utf8").trim().replace(/^v/, "");
 await builder.build({ projectDir: APP, publish: "never", targets: builder.Platform.WINDOWS.createTarget("nsis", builder.Arch.x64), config: {
   appId: "local.session-doctor", productName: "会话医生", electronDist, electronVersion, publish: null,
