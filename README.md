@@ -52,6 +52,8 @@ node bin/session-doctor.mjs --dir "./sessions-copy" --backup "./backups-copy" --
 
 命令行参数优先。Pi 目录由 `PI_AGENT_HOME` 指定，未设置则使用用户主目录下的 .pi/agent。
 
+修复只新增本次备份，不按文件名或时间删除旧备份。备份目录可能与 Pi 或其他工具共用；历史保留与归档由使用者的备份流程管理，不在修复会话时顺手清空。
+
 **为什么找不到某个会话？** 扫描目录及最多两层子目录，按体积从大到小最多取 500 个 JSONL 文件。隐藏子目录及 subagent-artifacts、subagents、pi-async 不参与。可把扫描目录缩小到目标项目。
 
 ## 备份与恢复

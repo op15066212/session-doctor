@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { canExecute } from './session-doctor/kinds.js';
@@ -71,8 +71,18 @@ try {
   assert.equal(picks.length, 2);
   const post = async () => (await fetch(url+'apply', {method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({path:file,entries:picks,keepTurns:3})})).json();
+  // There can be backups from other producers in this directory. Even old names
+  // above the former retention limit must survive a successful repair.
+  const priorBackups = Array.from({length:11}, (_, i) => '2020-01-' + String(i + 1).padStart(2, '0') + 'T00-00-00-000Z');
+  for (const name of priorBackups) {
+    const folder = join(backup, name);
+    mkdirSync(folder, { recursive:true });
+    writeFileSync(join(folder, 'fixture.jsonl'), name, { flag:'wx' });
+  }
   const result = await post();
   assert.equal(result.removed, 2, JSON.stringify(result));
+  assert.equal(result.backupsPruned, 0);
+  for (const name of priorBackups) assert.equal(readFileSync(join(backup,name,'fixture.jsonl'),'utf8'),name);
   assert.equal(result.rewired, 1);
   const expected = render([rows[0],{...rows[3],parentId:'u'},...rows.slice(4)]);
   assert.equal(readFileSync(file,'utf8'),expected);

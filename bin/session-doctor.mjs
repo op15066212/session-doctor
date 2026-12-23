@@ -31,11 +31,11 @@ import { createServer } from "node:http";
 import { readFileSync, readdirSync, statSync, existsSync } from "node:fs";
 import { join, resolve, sep, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
-import { exec, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
 import { answerSet } from './lib/three-layer.mjs';
-import { supersededSummaries, readSession, parseEntries, cutoffIndex, findAnomalies, inspectAnomalies, applyChosen, applyFold, FOLDABLE, STRIPPABLE, measure, verify, writeWithBackup, CLEANABLE, DEFAULTS, applyRelink, applyClean, pruneBackups, sessionFileRevision, assertSessionRevision } from "./lib/session-fix.mjs";
+import { supersededSummaries, readSession, parseEntries, cutoffIndex, findAnomalies, inspectAnomalies, applyChosen, applyFold, FOLDABLE, STRIPPABLE, measure, verify, writeWithBackup, CLEANABLE, DEFAULTS, applyRelink, applyClean, sessionFileRevision, assertSessionRevision } from "./lib/session-fix.mjs";
 
 const args = process.argv.slice(2);
 const pickArg = (name, dflt) => {
@@ -475,8 +475,7 @@ json(200, { ok: true, folded: 0, removed: 0, partial: false, note: "这一类已
 			}
 			const { backup } = writeWithBackup(target, outLines, join(BACKUP_ROOT, stamp), expectRev);
 			// 最近 10 份始终保留，其余只清理满 7 天的备份。
-			let pruned = null;
-			try { pruned = pruneBackups(BACKUP_ROOT, { keepRecent: 10, keepDays: 7 }); } catch { pruned = null; }
+			// The backup root can be shared with Pi and other writers; a repair never purges history.
 			json(200, {
 				ok: true, partial: rl.skipped > 0, removed: rm.removed, stripped: rm.stripped, rewired: rm.rewired, relinked: rl.relinked, relinkSkipped: rl.skipped, relinkSkipReasons: rl.skipReasons, cleaned: cl.cleaned,
 				cleanSeen: cl.seen, cleanMissing: cl.missing,
@@ -484,7 +483,7 @@ json(200, { ok: true, folded: 0, removed: 0, partial: false, note: "这一类已
 				// 那是关于一次真实改动的假话（2026-11-26 实测：折完 40→20 张，日志显示无变化）。
 				folded: fold.folded,
 				// 收了几个旧备份也报出来：不报的话「备份目录为什么变小了」没人说得清。
-				backupsPruned: pruned ? pruned.removed.length : 0,
+				backupsPruned: 0,
 				sizeMB: +(statSync(target).size / 1048576).toFixed(1),
 				backup: backup.replace(BACKUP_ROOT + sep, "…/").split(sep).slice(-2).join("/"),
 				checks: v.checks,

@@ -1,7 +1,7 @@
 /** 扫描、勾选与批处理共用规则。所有会话替换必须经过 writeWithBackup。 */
 import { isDeepStrictEqual } from 'node:util';
 import { DEFAULT_KEEP_TURNS } from "../session-doctor/turns.js";
-import { constants, createReadStream, readFileSync, writeFileSync, copyFileSync, statSync, lstatSync, readdirSync, rmSync, mkdirSync, mkdtempSync, renameSync } from "node:fs";
+import { constants, createReadStream, readFileSync, writeFileSync, copyFileSync, statSync, lstatSync, rmSync, mkdirSync, mkdtempSync, renameSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { dirname, basename, join } from "node:path";
 import readline from "node:readline";
@@ -1204,60 +1204,6 @@ export function applyFold(lines, entries, chosen, opts = {}) {
   return { lines: out, folded, bytes };
 }
 
-/** 备份保留策略（2026-11-26 补：此前只写不删）。
- *
- * 实测：111 份 / 6.1 GB，其中 109 份是 24 小时内产生的 —— 一天跑 109 次，每次留一份整份副本。
- * 原因不是「留多了」，是**根本没有删除**：writeWithBackup 只写不删。
- *
- * 只清本工具写的那种目录（名字以时间戳开头）。chainfix-*、*.old 一概不碰：
- * 那些不是本工具写的，删别人的东西比留着自己的垃圾更糟。
- *
- * 份数是**硬上限**；天数只是保底（默认 1 天：今天产生的退路今天不删）。
- * 为什么天数不能写大（初版写 7 天）：上面那 109 份全在 7 天内，天数闸一个都拦不住。
- *
- * 删不动就跳过：备份清理失败不该让一次写盘失败。
- */
-export function pruneBackups(root, opts = {}) {
-  const keepRecent = Number.isFinite(opts.keepRecent) ? opts.keepRecent : 10;
-  const keepDays = Number.isFinite(opts.keepDays) ? opts.keepDays : 1;
-  const STAMP = /^\d{4}-\d{2}-\d{2}T/;
-  let names;
-  try { names = readdirSync(root, { withFileTypes: true }); } catch { return { kept: 0, removed: [], bytes: 0 }; }
-  // 也要管「平铺的备份文件」：早期版本直接把 <时间戳>_<uuid>.jsonl 写在备份根下，
-  // 实测还有 17 个 / 0.25 GB。同一工具的产物用同一策略，否则清完目录还剩一堆文件。
-  const BACKUP_FILE = /^\d{4}-\d{2}-\d{2}T.*\.jsonl$/;
-  const all = names.filter((d) => (d.isDirectory() && STAMP.test(d.name)) || (!d.isDirectory() && BACKUP_FILE.test(d.name))).map((d) => d.name).sort().reverse();
-  const dirs = all;
-  const cutoff = Date.now() - keepDays * 86400000;
-  const removed = [];
-  let bytes = 0;
-  for (let i = 0; i < dirs.length; i += 1) {
-    if (i < Math.max(1, keepRecent)) continue;
-    const full = join(root, dirs[i]);
-    let mtime = 0;
-    // 时间取**名字里的**，不取 mtime：touching 一下就让旧备份变“新”，沙箱里实测过
-    // （2026-01 的 15 份因为刚创建，mtime 是现在，一份都不删）。名字里的时间戳才是这条数据的真值。
-    // 名字形如 2026-11-26T10-39-52-863Z：日期里的 - 保留，时间里的 - 换成 : 和 .
-    const nm = dirs[i].match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z/);
-    mtime = nm ? Date.parse(nm[1] + "-" + nm[2] + "-" + nm[3] + "T" + nm[4] + ":" + nm[5] + ":" + nm[6] + "." + nm[7] + "Z") : 0;
-    if (!Number.isFinite(mtime)) mtime = 0;
-    if (!mtime) { try { mtime = statSync(full).mtimeMs; } catch { continue; } }
-    if (mtime > cutoff) continue;
-    let size = 0;
-    try { size = statSync(full).isDirectory() ? dirSize(full) : statSync(full).size; } catch { /* 量不到也照样删 */ }
-    try { rmSync(full, { recursive: true, force: true }); removed.push(dirs[i]); bytes += size; } catch { /* 占用：下次再来 */ }
-  }
-  return { kept: Math.min(Math.max(1, keepRecent), dirs.length), removed, bytes };
-}
-
-const dirSize = (dir) => {
-  let n = 0;
-  for (const d of readdirSync(dir, { withFileTypes: true })) {
-    const p = join(dir, d.name);
-    try { n += d.isDirectory() ? dirSize(p) : statSync(p).size; } catch { /* 读不到的跳过 */ }
-  }
-  return n;
-};
 // A revision describes the file read by the planner, not just its size.
 export function sessionFileRevision(file) {
   const info = lstatSync(file, { bigint: true });
