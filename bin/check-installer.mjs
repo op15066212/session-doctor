@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { verifyLayout } from "../tools/session-doctor-installer/layout.mjs";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -29,6 +29,31 @@ if (process.argv.includes("--selftest")) {
     put("extra.log", "x");
     assert.throws(() => verifyLayout(expected, temp, true), /多余文件/);
     console.log("PASS 严格与跨检出对照：换行、二进制、改写、缺件和多余文件");
+
+    // Run the entry in a synthetic tree so a regression cannot replace a real app or installer.
+    const rel = "tools/session-doctor-installer";
+    const builder = path.join(temp, rel, "build-installer.mjs");
+    const scaffold = (name, value) => {
+      fs.mkdirSync(path.dirname(path.join(temp, name)), { recursive: true });
+      put(name, value);
+    };
+    scaffold(rel + "/build-installer.mjs", fs.readFileSync(path.join(root, rel, "build-installer.mjs")));
+    scaffold(rel + "/layout.mjs", 'export const layout = () => new Map([["fixture.txt", Buffer.from("new")]]); export const verifyLayout = () => {};');
+    scaffold("bin/lib/electron-env.mjs", 'export const findBuildRuntime = () => { throw Error("unexpected build"); };');
+    scaffold("package.json", '{"version":"1.0.0"}');
+    scaffold(rel + "/app/keep.txt", "old");
+    const run = (...args) => spawnSync(process.execPath, [builder, ...args], { cwd: temp, encoding: "utf8", timeout: 10000 });
+    for (const args of [["--layuot"], ["--layout", "--copy-to-desktop"], ["--layout", "--layout"], ["extra"]]) {
+      const result = run(...args);
+      assert.equal(result.status, 2, result.stderr);
+      assert.match(result.stderr, /Usage:/);
+      assert.equal(fs.readFileSync(path.join(temp, rel, "app/keep.txt"), "utf8"), "old");
+      assert(!fs.existsSync(path.join(temp, rel, "dist")));
+    }
+    assert.equal(run("--layout").status, 0);
+    assert.equal(fs.readFileSync(path.join(temp, rel, "app/fixture.txt"), "utf8"), "new");
+    assert(!fs.existsSync(path.join(temp, rel, "dist")));
+    console.log("PASS 构建入口：未知、重复和冲突参数拒绝写入，单独布局可用");
   } finally { fs.rmSync(temp, { recursive: true, force: true }); }
   process.exit(0);
 }

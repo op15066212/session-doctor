@@ -22,6 +22,7 @@ npm run build
 - 只检查应用目录布局：`node tools/session-doctor-installer/build-installer.mjs --layout`。这会重新生成 app 目录，不会生成安装程序。
 - 正常构建在独立临时目录生成输入，正常结束或抛错时清理该目录。不会读取或覆盖用 `--layout` 生成的 `app/`；`dist/` 仍是安装包输出位置。
 - 需要同时更新桌面安装包时，用 `npm run build -- --copy-to-desktop` 代替普通构建。它会替换桌面上的“会话医生-安装.exe”，不会自动安装。
+- 构建不带参数时只写 `dist/`；两个选项互斥。拼错、重复或组合选项会在打包和改写目录之前返回 2。
 
 ## 产物与退路
 

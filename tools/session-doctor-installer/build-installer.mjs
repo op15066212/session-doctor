@@ -7,6 +7,12 @@ import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { layout, verifyLayout } from "./layout.mjs";
 import { findBuildRuntime } from "../../bin/lib/electron-env.mjs";
+const args = process.argv.slice(2);
+const mode = args[0];
+if (args.length > 1 || (args.length === 1 && !["--layout", "--copy-to-desktop"].includes(mode))) {
+  console.error("Usage: node tools/session-doctor-installer/build-installer.mjs [--layout | --copy-to-desktop]");
+  process.exit(2);
+}
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "../..");
 const DIST = path.join(HERE, "dist");
@@ -20,7 +26,7 @@ function writeLayout(app) {
   }
   verifyLayout(expected, app);
 }
-if (process.argv.includes("--layout")) {
+if (mode === "--layout") {
   const app = path.join(HERE, "app");
   fs.rmSync(app, { recursive: true, force: true });
   writeLayout(app);
@@ -57,7 +63,7 @@ const installer = path.join(DIST, "SessionDoctor-" + pkg.version + "-setup.exe")
 if (fs.statSync(installer).size < 1024 * 1024) throw new Error("Installer unexpectedly small");
 verifyLayout(expected, path.join(DIST, "win-unpacked/resources/app"));
 console.log("Installer: " + installer + " (" + fs.statSync(installer).size + " bytes)");
-if (process.argv.includes("--copy-to-desktop")) {
+if (mode === "--copy-to-desktop") {
   const desktop = path.join(os.homedir(), "Desktop/会话医生-安装.exe");
   const backupDir = path.join(os.homedir(), ".pi/agent/backups/session-doctor-installers");
   fs.mkdirSync(backupDir, { recursive: true });
