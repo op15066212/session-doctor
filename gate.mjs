@@ -9,7 +9,7 @@
  *   node gate.mjs --list    只列判据
  *   node gate.mjs --selftest 退出码和并发参数反例
  *
- * 退出码：0 至少一项通过且无失败；1 有失败；2 全部跳过或未发现检查。
+ * 退出码：0 至少一项通过且无失败；1 有失败；2 全部跳过或未发现检查；64 参数用法错误。
  * 只有显式返回 2 和 --fast 主动省略的项目算跳过。
  */
 import { readdirSync } from "node:fs";
@@ -19,9 +19,17 @@ import { spawn } from "node:child_process";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const BIN = join(HERE, "bin");
-const argv = process.argv.slice(2);
-const fast = argv.includes("--fast");
-const listOnly = argv.includes("--list");
+function parseMode(args) {
+	if (args.length === 0) return "full";
+	if (args.length === 1 && ["--fast", "--list", "--selftest"].includes(args[0])) return args[0];
+	return null;
+}
+
+const mode = parseMode(process.argv.slice(2));
+if (mode === null) {
+	console.error("用法：node gate.mjs [--fast | --list | --selftest]（只可选一个模式）");
+	process.exit(64);
+}
 
 const SLOW = new Set(["check-ui-e2e.mjs"]);
 
@@ -47,7 +55,7 @@ function concurrency(value) {
 	return Number.isSafeInteger(n) && n > 0 ? n : 2;
 }
 
-if (argv.includes("--selftest")) {
+if (mode === "--selftest") {
 	// 坏样本三条：任何一条分类错就 rc=1。
 	const fake = [
 		{ name: "check-ok.mjs", rc: 0 },
@@ -63,7 +71,11 @@ if (argv.includes("--selftest")) {
 		["进程崩了（rc=null）算红不算跳过", classify([{ rc: null }]).red.length === 1],
 		["未知退出码不得被其他成功掩盖", classify([{rc: 0}, {rc: 3}]).rc === 1],
 		["非法并发度回退为 2", ["bad", "1.5", "0", "-2", "Infinity"].every(v => concurrency(v) === 2)],
-		["有效并发度不改变", concurrency("1") === 1 && concurrency("3") === 3]
+		["有效并发度不改变", concurrency("1") === 1 && concurrency("3") === 3],
+		["无参数才默认全跑；三种合法模式各自独立", parseMode([]) === "full" &&
+			["--fast", "--list", "--selftest"].every(flag => parseMode([flag]) === flag)],
+		["未知或组合参数不得运行检查", [["--listt"], ["--fast", "--list"],
+			["--selftest", "--selftest"], ["extra"]].every(args => parseMode(args) === null)]
 	];
 	let bad = 0;
 	for (const [name, ok] of cases) {
@@ -78,7 +90,7 @@ const checks = readdirSync(BIN)
 	.filter((f) => /^check-.*\.mjs$/.test(f))
 	.sort();
 
-if (listOnly) {
+if (mode === "--list") {
 	for (const f of checks) console.log((SLOW.has(f) ? "[慢] " : "     ") + "bin/" + f);
 	process.exit(0);
 }
@@ -107,7 +119,7 @@ function report({ name, rc, out, secs }) {
 
 const parallel = [], exclusive = [];
 for (const name of checks) {
-	if (fast && SLOW.has(name)) {
+	if (mode === "--fast" && SLOW.has(name)) {
 		results.push({ name, rc: 2, skipped: true });
 		console.log("skip  " + name + "  (--fast)");
 	} else if (EXCLUSIVE.has(name)) exclusive.push(name);
