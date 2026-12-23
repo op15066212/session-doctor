@@ -20,6 +20,7 @@ npm run build
 构建使用 electron-builder 生成 Windows 安装向导，版本来自仓库根目录的 [package.json](../../package.json)。产物在本目录 dist 下，文件名为 SessionDoctor-版本号-setup.exe。app 和 dist 都是生成目录，不要在里面修改源码。程序未签名，Windows 可能提示未知发布者。
 
 - 只检查应用目录布局：`node tools/session-doctor-installer/build-installer.mjs --layout`。这会重新生成 app 目录，不会生成安装程序。
+- 正常构建在独立临时目录生成输入，正常结束或抛错时清理该目录。不会读取或覆盖用 `--layout` 生成的 `app/`；`dist/` 仍是安装包输出位置。
 - 需要同时更新桌面安装包时，用 `npm run build -- --copy-to-desktop` 代替普通构建。它会替换桌面上的“会话医生-安装.exe”，不会自动安装。
 
 ## 产物与退路

@@ -9,19 +9,24 @@ import { layout, verifyLayout } from "./layout.mjs";
 import { findBuildRuntime } from "../../bin/lib/electron-env.mjs";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "../..");
-const APP = path.join(HERE, "app");
 const DIST = path.join(HERE, "dist");
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
 const expected = layout(ROOT);
-fs.rmSync(APP, { recursive: true, force: true });
-for (const [name, bytes] of expected) {
-  const file = path.join(APP, name);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, bytes);
+function writeLayout(app) {
+  for (const [name, bytes] of expected) {
+    const file = path.join(app, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, bytes);
+  }
+  verifyLayout(expected, app);
 }
-verifyLayout(expected, APP);
-console.log("Layout ready: " + APP);
-if (process.argv.includes("--layout")) process.exit(0);
+if (process.argv.includes("--layout")) {
+  const app = path.join(HERE, "app");
+  fs.rmSync(app, { recursive: true, force: true });
+  writeLayout(app);
+  console.log("Layout ready: " + app);
+  process.exit(0);
+}
 let builder;
 try { builder = createRequire(import.meta.url)("electron-builder"); }
 catch { console.error("Install build-only dependencies: npm --prefix tools/session-doctor-installer ci"); process.exit(2); }
@@ -32,15 +37,22 @@ if (!runtime.exe) {
 }
 const electronDist = path.dirname(runtime.exe);
 const electronVersion = fs.readFileSync(path.join(electronDist, "version"), "utf8").trim().replace(/^v/, "");
-await builder.build({ projectDir: APP, publish: "never", targets: builder.Platform.WINDOWS.createTarget("nsis", builder.Arch.x64), config: {
-  appId: "local.session-doctor", productName: "会话医生", electronDist, electronVersion, publish: null,
-  asar: false, npmRebuild: false, electronLanguages: ["zh-CN", "en-US", "zh-TW"],
-  directories: { output: DIST }, files: ["main.mjs", "icon.png", "icon.ico", "bin/**/*"],
-  artifactName: "SessionDoctor-" + pkg.version + "-setup.exe",
-  win: { icon: path.join(APP, "icon.ico"), signExecutable: false },
-  nsis: { installerIcon: path.join(APP, "icon.ico"), uninstallerIcon: path.join(APP, "icon.ico"), oneClick: false, perMachine: false, allowElevation: false, allowToChangeInstallationDirectory: true,
-    createDesktopShortcut: true, createStartMenuShortcut: true, shortcutName: "会话医生", runAfterFinish: false }
-} });
+// Each package build owns its input directory. The inspectable --layout output is separate.
+const app = fs.mkdtempSync(path.join(os.tmpdir(), "session-doctor-package-"));
+try {
+  writeLayout(app);
+  await builder.build({ projectDir: app, publish: "never", targets: builder.Platform.WINDOWS.createTarget("nsis", builder.Arch.x64), config: {
+    appId: "local.session-doctor", productName: "会话医生", electronDist, electronVersion, publish: null,
+    asar: false, npmRebuild: false, electronLanguages: ["zh-CN", "en-US", "zh-TW"],
+    directories: { output: DIST }, files: ["main.mjs", "icon.png", "icon.ico", "bin/**/*"],
+    artifactName: "SessionDoctor-" + pkg.version + "-setup.exe",
+    win: { icon: path.join(app, "icon.ico"), signExecutable: false },
+    nsis: { installerIcon: path.join(app, "icon.ico"), uninstallerIcon: path.join(app, "icon.ico"), oneClick: false, perMachine: false, allowElevation: false, allowToChangeInstallationDirectory: true,
+      createDesktopShortcut: true, createStartMenuShortcut: true, shortcutName: "会话医生", runAfterFinish: false }
+  } });
+} finally {
+  fs.rmSync(app, { recursive: true, force: true });
+}
 const installer = path.join(DIST, "SessionDoctor-" + pkg.version + "-setup.exe");
 if (fs.statSync(installer).size < 1024 * 1024) throw new Error("Installer unexpectedly small");
 verifyLayout(expected, path.join(DIST, "win-unpacked/resources/app"));
