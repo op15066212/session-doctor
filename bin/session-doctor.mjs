@@ -24,12 +24,12 @@
  * 反复打开是常态（2026-11-25 用户原话：「我可能会反复打开」），所以：
  *   1. 已在跑就直接复用：先探 /api/ping，活着就只把浏览器指过去然后退出，不起第二个服务。
  *      旧版撞上 EADDRINUSE 直接抛整段栈，窗口停在「Press any key」，人以为工具坏了。
- *   2. 端口固定 7788 不随机（用户原话：「不要随机，我本地使用，很安全」）；被别的程序占就如实报。
+ *   2. 默认端口固定 7788，不随机；命令行可显式选 1–65535 中的端口。
  * 桌面版（tools/session-doctor-desktop）复用同一个 startServer，另加一层 Electron 单实例锁。
  */
 import { createServer } from "node:http";
 import { readFileSync, readdirSync, statSync, existsSync } from "node:fs";
-import { join, resolve, sep, normalize } from "node:path";
+import { isAbsolute, join, resolve, sep, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
@@ -78,18 +78,18 @@ const SCAN_CONCURRENCY = 4;
 /** 不是 pi 会话、但躺在 sessions 目录里的子目录：子代理运行记录、异步任务中间件。
  *  判据：bin/check-scan-scope.mjs 放一个这样的目录，断言它不出现在扫描结果里。 */
 const NOT_SESSIONS = new Set(["subagent-artifacts", "subagents", "pi-async"]);
-const SESSIONS_ROOT = pickArg("dir", process.env.SESSION_DOCTOR_DIR || join(PI_HOME, "sessions"));
+const SESSIONS_ROOT = resolve(pickArg("dir", process.env.SESSION_DOCTOR_DIR || join(PI_HOME, "sessions")));
 export function parsePort(args = process.argv.slice(process.type === "browser" && !process.defaultApp ? 1 : 2), env = process.env) {
 	const i = args.indexOf("--port");
 	const raw = i >= 0 ? args[i + 1] : env.SESSION_DOCTOR_PORT || "7788";
-	if (typeof raw !== "string" || !/^\d+$/.test(raw)) throw new Error("--port must be an integer from 0 to 65535");
+	if (typeof raw !== "string" || !/^\d+$/.test(raw)) throw new Error("--port must be an integer from 1 to 65535");
 	const port = Number(raw);
-	if (!Number.isSafeInteger(port) || port > 65535) throw new Error("--port must be an integer from 0 to 65535");
+	if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new Error("--port must be an integer from 1 to 65535");
 	return port;
 }
 const PORT = parsePort(args);
 const NO_OPEN = args.includes("--no-open");
-const BACKUP_ROOT = pickArg("backup", process.env.SESSION_DOCTOR_BACKUP || join(PI_HOME, ".session-backups"));
+const BACKUP_ROOT = resolve(pickArg("backup", process.env.SESSION_DOCTOR_BACKUP || join(PI_HOME, ".session-backups")));
 /** 前端目录：结构与样式与逻辑全在这里，后端只服务文件 + 三个 API（前后端分离）。 */
 const UI_DIR = fileURLToPath(new URL("./session-doctor/", import.meta.url));
 const APP_VERSION = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
@@ -511,18 +511,26 @@ json(200, { ok: true, folded: 0, removed: 0, partial: false, note: "这一类已
 }
 
 /**
- * 起服务（可复用）：**端口固定 7788，不随机**（2026-11-25 用户原话：「不要随机，我本地使用，很安全」）。
+ * 起服务（可复用）：默认端口固定 7788，不随机。
  *
  * 「我可能会反复打开」用**单实例复用**解决，而不是换端口：
- *   1. 先探 7788 上的 /api/ping。是自己在跑就返回 { reused: true, port }，调用方
- *      只把窗口/浏览器指过去，不起第二个服务。
+ *   1. 通过 /api/ping 确认在运行的会话医生使用同一会话目录和备份目录，才复用。
  *   2. 7788 被别的程序占着，抛 ALREADY_TAKEN，调用方如实报，不偷偷换端口。
  * 反例（2026-11-25 真机截图）：旧版直接抛 EADDRINUSE 整段栈，窗口停在
  * 「Press any key」，人只会以为工具坏了。
  */
 export async function startServer({ port = PORT } = {}) {
 	const running = await pingDoctor(port);
-	if (running) return { reused: true, port, info: running, close: async () => undefined };
+	if (running) {
+		const sameRoot = (advertised, requested) =>
+			typeof advertised === "string" && isAbsolute(advertised) && resolve(advertised) === requested;
+		if (!sameRoot(running.dir, SESSIONS_ROOT) || !sameRoot(running.backup, BACKUP_ROOT)) {
+			const error = new Error("端口 " + port + " 上的会话医生使用不同或无法确认的会话/备份目录，请换端口或关闭旧实例。");
+			error.code = "EADDRINUSE";
+			throw error;
+		}
+		return { reused: true, port, info: running, close: async () => undefined };
+	}
 	const server = createDoctorServer();
 	await new Promise((resolvePort, reject) => {
 		server.once("error", reject);

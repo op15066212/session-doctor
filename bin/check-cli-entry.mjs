@@ -32,7 +32,7 @@ const ok = (name, cond, detail = "") => { console.log((cond ? "OK   " : "FAIL ")
 ok("端口参数优先于环境变量", parsePort(["--port", "7790"], { SESSION_DOCTOR_PORT: "7788" }) === 7790);
 ok("环境变量提供默认端口", parsePort([], { SESSION_DOCTOR_PORT: "7791" }) === 7791);
 ok("默认端口保持 7788", parsePort([], {}) === 7788);
-ok("0 选择空闲端口", parsePort(["--port", "0"], {}) === 0);
+ok("拒绝端口 0，不随机分配", (() => { try { parsePort(["--port", "0"], {}); return false; } catch { return true; } })());
 ok("拒绝越界端口", (() => { try { parsePort(["--port", "65536"], {}); return false; } catch { return true; } })());
 ok("拒绝缺少端口值", (() => { try { parsePort(["--port"], {}); return false; } catch { return true; } })());
 

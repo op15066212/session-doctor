@@ -38,7 +38,7 @@
 
 ## 指定目录和端口
 
-下面的示例使用当前工作目录下的两个独立目录。请先准备好会话副本。若默认端口已有会话医生在运行，新启动可能复用旧服务；测试不同目录时请换端口。
+下面的示例使用当前工作目录下的两个独立目录。请先准备好会话副本。已有会话医生使用同一会话目录和备份目录时才复用；目录不同或无法确认时会报错。测试不同目录时请换端口。
 
 ```bash
 node bin/session-doctor.mjs --dir "./sessions-copy" --backup "./backups-copy" --port 7799 --no-open
@@ -50,7 +50,7 @@ node bin/session-doctor.mjs --dir "./sessions-copy" --backup "./backups-copy" --
 | `--backup` | `SESSION_DOCTOR_BACKUP` | Pi 目录下的 .session-backups |
 | `--port` | `SESSION_DOCTOR_PORT` | 7788 |
 
-命令行参数优先；`--port 0` 让系统分配空闲端口，命令行会显示实际地址，桌面入口直接打开它。固定端口被占用时仍明确报错，不静默改端口。Pi 目录由 `PI_AGENT_HOME` 指定，未设置则使用用户主目录下的 .pi/agent。
+命令行参数优先；端口范围为 1 到 65535，应用不随机选端口。默认使用 7788，固定端口被占用时明确报错，不静默改端口。Pi 目录由 `PI_AGENT_HOME` 指定，未设置则使用用户主目录下的 .pi/agent。
 
 共用备份目录时，先了解下面的[备份与恢复](#备份与恢复)边界。
 
