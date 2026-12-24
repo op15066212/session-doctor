@@ -12,6 +12,8 @@ node tools/session-doctor-desktop/launch.mjs
 
 启动器找到 Electron 时打开独立窗口，找不到时改用系统浏览器。两种方式都运行同一套本地服务。浏览器窗口关闭后，如果终端内服务仍在运行，可在该终端按 Ctrl+C 停止。
 
+需要换端口时，在命令末尾加 `--port 7790`；也可在已安装版快捷方式的目标末尾加此参数。显式参数优先于 `SESSION_DOCTOR_PORT`，两者都没设置时用 `7788`。已经运行的桌面实例不会因再次启动而换端口，先关闭旧窗口。
+
 ## 想要独立窗口
 
 先运行 `node tools/session-doctor-desktop/setup-electron.mjs --check` 查看可用的 Electron。已有完整发行目录时，运行 `node tools/session-doctor-desktop/setup-electron.mjs --from "./electron/dist"`，把示例路径换成实际位置。它创建目录连接，不会下载运行时。也可以用环境变量 `SESSION_DOCTOR_ELECTRON` 指定可执行文件。

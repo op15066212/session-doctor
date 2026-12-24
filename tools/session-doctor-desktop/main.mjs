@@ -16,9 +16,8 @@
  */
 import { app, BrowserWindow, Menu, shell, dialog } from "electron";
 import { join } from "node:path";
-import { startServer } from "../../bin/session-doctor.mjs";
+import { parsePort, startServer } from "../../bin/session-doctor.mjs";
 
-const PORT = 7788;
 let win = null;
 let server = null;
 let quitting = false;
@@ -42,7 +41,7 @@ if (!gotLock) {
 
 	app.whenReady().then(async () => {
 		try {
-			server = await startServer({ port: PORT });
+			server = await startServer({ port: parsePort() });
 		} catch (error) {
 			dialog.showErrorBox("会话医生起不来", String(error?.message || error) + "\n\n换个端口：给桌面快捷方式加参数 --port 7790，或用命令行版。");
 			app.quit();
@@ -82,7 +81,7 @@ function createWindow() {
 		},
 	});
 	Menu.setApplicationMenu(null);
-	win.loadURL("http://127.0.0.1:" + (server?.port ?? PORT) + "/");
+	win.loadURL("http://127.0.0.1:" + server.port + "/");
 	// 外链一律交给系统浏览器：窗口里不该长出第二个浏览器。
 	win.webContents.setWindowOpenHandler(({ url }) => { void shell.openExternal(url); return { action: "deny" }; });
 	win.on("closed", () => { win = null; });

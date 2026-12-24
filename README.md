@@ -50,7 +50,7 @@ node bin/session-doctor.mjs --dir "./sessions-copy" --backup "./backups-copy" --
 | `--backup` | `SESSION_DOCTOR_BACKUP` | Pi 目录下的 .session-backups |
 | `--port` | `SESSION_DOCTOR_PORT` | 7788 |
 
-命令行参数优先。Pi 目录由 `PI_AGENT_HOME` 指定，未设置则使用用户主目录下的 .pi/agent。
+命令行参数优先；`--port 0` 让系统分配空闲端口，命令行会显示实际地址，桌面入口直接打开它。固定端口被占用时仍明确报错，不静默改端口。Pi 目录由 `PI_AGENT_HOME` 指定，未设置则使用用户主目录下的 .pi/agent。
 
 共用备份目录时，先了解下面的[备份与恢复](#备份与恢复)边界。
 

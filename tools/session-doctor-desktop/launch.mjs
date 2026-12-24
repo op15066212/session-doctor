@@ -5,7 +5,7 @@ import { mkdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { findElectron } from "../../bin/lib/electron-env.mjs";
-import { startServer } from "../../bin/session-doctor.mjs";
+import { parsePort, startServer } from "../../bin/session-doctor.mjs";
 
 const APP = dirname(fileURLToPath(import.meta.url));
 const passthrough = process.argv.slice(2);
@@ -39,8 +39,7 @@ if (electron) {
 } else {
 	console.log("[提示] 没找到 Electron，用浏览器版启动。界面在浏览器标签页里，功能完全一样。");
 	console.log("       想要独立窗口：npm i -g electron，或放一份到 vendor/electron/electron.exe");
-	const port = Number(process.env.SESSION_DOCTOR_PORT || 7788);
-	const started = await startServer({ port });
+	const started = await startServer({ port: parsePort(passthrough) });
 	const link = "http://127.0.0.1:" + started.port + "/";
 	if (started.reused) {
 		console.log("已经在跑了（pid " + started.info.pid + "），直接打开界面。");

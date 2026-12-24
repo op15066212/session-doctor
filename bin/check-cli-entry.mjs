@@ -8,7 +8,9 @@ import { mkdirSync, writeFileSync, readFileSync, rmSync, cpSync } from "node:fs"
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { spawn } from "node:child_process";
+import { get as httpGet } from "node:http";
 import { fileURLToPath } from "node:url";
+import { parsePort } from "./session-doctor.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = join(HERE, "..");
@@ -27,6 +29,12 @@ cpSync(join(REPO, "bin", "lib"), join(ROOT, "bin", "lib"), { recursive: true });
 
 let fail = 0;
 const ok = (name, cond, detail = "") => { console.log((cond ? "OK   " : "FAIL ") + name + (detail ? "  [" + detail + "]" : "")); if (!cond) fail += 1; };
+ok("端口参数优先于环境变量", parsePort(["--port", "7790"], { SESSION_DOCTOR_PORT: "7788" }) === 7790);
+ok("环境变量提供默认端口", parsePort([], { SESSION_DOCTOR_PORT: "7791" }) === 7791);
+ok("默认端口保持 7788", parsePort([], {}) === 7788);
+ok("0 选择空闲端口", parsePort(["--port", "0"], {}) === 0);
+ok("拒绝越界端口", (() => { try { parsePort(["--port", "65536"], {}); return false; } catch { return true; } })());
+ok("拒绝缺少端口值", (() => { try { parsePort(["--port"], {}); return false; } catch { return true; } })());
 
 
 const PORT = 7821;
@@ -52,8 +60,15 @@ const probe = () => {
     let hit = false;
     for (let i = 0; i < 30 && exited === null; i += 1) {
       try {
-        const res = await fetch("http://127.0.0.1:" + PORT + "/api/scan");
-        if (res.ok) { hit = true; break; }
+        const res = await new Promise((resolve, reject) => {
+          const request = httpGet({ hostname: "127.0.0.1", port: PORT, path: "/api/scan" }, (response) => {
+            response.resume();
+            resolve(response);
+          });
+          request.setTimeout(500, () => request.destroy(new Error("Local probe timed out")));
+          request.on("error", reject);
+        });
+        if (res.statusCode >= 200 && res.statusCode < 300) { hit = true; break; }
       } catch { /* 端口还没开 */ }
       await waitAlive();
     }

@@ -37,7 +37,8 @@ import { createHash } from "node:crypto";
 import { answerSet } from './lib/three-layer.mjs';
 import { supersededSummaries, readSession, parseEntries, cutoffIndex, findAnomalies, inspectAnomalies, applyChosen, applyFold, FOLDABLE, STRIPPABLE, measure, verify, writeWithBackup, CLEANABLE, DEFAULTS, applyRelink, applyClean, sessionFileRevision, assertSessionRevision } from "./lib/session-fix.mjs";
 
-const args = process.argv.slice(2);
+// Packaged Electron has no application-script argument; Node and electron <app> do.
+const args = process.argv.slice(process.type === "browser" && !process.defaultApp ? 1 : 2);
 const pickArg = (name, dflt) => {
 	const i = args.indexOf("--" + name);
 	return i >= 0 ? args[i + 1] : dflt;
@@ -78,7 +79,15 @@ const SCAN_CONCURRENCY = 4;
  *  判据：bin/check-scan-scope.mjs 放一个这样的目录，断言它不出现在扫描结果里。 */
 const NOT_SESSIONS = new Set(["subagent-artifacts", "subagents", "pi-async"]);
 const SESSIONS_ROOT = pickArg("dir", process.env.SESSION_DOCTOR_DIR || join(PI_HOME, "sessions"));
-const PORT = Number(pickArg("port", process.env.SESSION_DOCTOR_PORT || 7788));
+export function parsePort(args = process.argv.slice(process.type === "browser" && !process.defaultApp ? 1 : 2), env = process.env) {
+	const i = args.indexOf("--port");
+	const raw = i >= 0 ? args[i + 1] : env.SESSION_DOCTOR_PORT || "7788";
+	if (typeof raw !== "string" || !/^\d+$/.test(raw)) throw new Error("--port must be an integer from 0 to 65535");
+	const port = Number(raw);
+	if (!Number.isSafeInteger(port) || port > 65535) throw new Error("--port must be an integer from 0 to 65535");
+	return port;
+}
+const PORT = parsePort(args);
 const NO_OPEN = args.includes("--no-open");
 const BACKUP_ROOT = pickArg("backup", process.env.SESSION_DOCTOR_BACKUP || join(PI_HOME, ".session-backups"));
 /** 前端目录：结构与样式与逻辑全在这里，后端只服务文件 + 三个 API（前后端分离）。 */
