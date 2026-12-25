@@ -161,7 +161,12 @@ async function runScan(opts = {}) {	scanning = true;
 		const cur = index < 0 ? ALL : index;
 		setState({
 			phase: PHASE.IDLE, files: res.data, cur, picks: new Set(),
-			stamp: fmtClock(), durationMs: ms, progress: null, error: "", warn: res.omitted ? "受 500 份上限限制，未扫描较小的 " + res.omitted + " 份文件。" : "",
+			stamp: fmtClock(), durationMs: ms, progress: null, error: "", warn: [
+				res.omitted && "受 500 份上限限制，未扫描较小的 " + res.omitted + " 份文件。",
+				res.deferred?.changed && res.deferred.changed + " 份正在写入、已移走或无法读取；可稍后重扫。",
+				res.deferred?.memory && res.deferred.memory + " 份超出单文件内存预算，未扫描。",
+				res.deferred?.worker && res.deferred.worker + " 份未能完成独立扫描（资源不足或读取异常）。",
+			].filter(Boolean).join(" "),
 		});
 		const line = "扫描完成：" + res.data.length + " 个文件，" + n + " 条异常（用时 " + ms + " ms）。";
 		const deferred = res.data.reduce((n, file) => n + (file.deferredRemovals || 0), 0);

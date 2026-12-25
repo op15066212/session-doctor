@@ -1,7 +1,7 @@
 /** 扫描、勾选与批处理共用规则。所有会话替换必须经过 writeWithBackup。 */
 import { isDeepStrictEqual } from 'node:util';
 import { DEFAULT_KEEP_TURNS } from "../session-doctor/turns.js";
-import { constants, createReadStream, readFileSync, writeFileSync, copyFileSync, statSync, lstatSync, rmSync, mkdirSync, mkdtempSync, renameSync } from "node:fs";
+import { constants, createReadStream, openSync, readSync, writeSync, closeSync, fsyncSync, copyFileSync, statSync, lstatSync, rmSync, mkdirSync, mkdtempSync, renameSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { dirname, basename, join } from "node:path";
 import readline from "node:readline";
@@ -75,15 +75,29 @@ export const DEFAULTS = {
 export const DOT_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
 /** 保持条目下标不变，坏行留空；每次变换都从最新内容读取。 */
-export function parseEntries(lines) {
-  return lines.map(line => { try { return JSON.parse(line); } catch { return null; } });
+export function parseEntries(lines, parseLine = JSON.parse) {
+  return lines.map(line => { try { return parseLine(line); } catch { return null; } });
 }
 
-/** 读一个会话文件：原样保留每行字符串（未改动的行写回时逐字节不变）。 */
+// Keep entry indices identical for read-only inspection and write-back.
+export async function* sessionLines(file, byteLength) {
+  if (byteLength === 0) return;
+  const options = { encoding: "utf8" };
+  if (byteLength !== undefined) options.end = byteLength - 1;
+  const input = createReadStream(file, options);
+  const rl = readline.createInterface({ input, crlfDelay: Infinity });
+  try {
+    for await (const line of rl) if (line.trim()) yield line;
+  } finally {
+    rl.close();
+    input.destroy();
+  }
+}
+
+/** For write-back, retain unchanged lines verbatim. */
 export async function readSession(file) {
   const lines = [];
-  const rl = readline.createInterface({ input: createReadStream(file, "utf8"), crlfDelay: Infinity });
-  for await (const line of rl) if (line.trim()) lines.push(line);
+  for await (const line of sessionLines(file)) lines.push(line);
   return { lines, entries: parseEntries(lines) };
 }
 
@@ -664,7 +678,7 @@ export function judgeEntries(entries, o, idx) {
 
 
 /** 结构判据：不满足就说明这一步改动坏了文件，调用方必须拒绝写盘。 */
-export function measure(lines) {
+export function measure(lines, parseLine = JSON.parse) {
   let bad = 0; let users = 0; let asst = 0; let last = null; let sig = 0;
   // 图片带 id：链上算要求「这张图在哪条链上」，光有总数分不出分支。
   const liveImages = [];
@@ -694,7 +708,7 @@ export function measure(lines) {
   const parsed = [];
   for (const line of lines) {
     let e;
-    try { e = JSON.parse(line); } catch { bad += 1; parsed.push(null); continue; }
+    try { e = parseLine(line); } catch { bad += 1; parsed.push(null); continue; }
     parsed.push(e);
     if (typeof e.id === "string") { ids.add(e.id); last = e.id; }
     if (typeof e.parentId === "string") parents.push(e.parentId);
@@ -1110,7 +1124,7 @@ export function pruneAll(lines, entries, opts = {}, maxRounds = 5) {
   return { lines, ...totals };
 }
 
-export function applyChosen(lines, entries, chosen, protectedTail = []) {
+export function applyChosen(lines, entries, chosen, protectedTail = [], parseLine = JSON.parse) {
   let cur = lines;
   let ce = entries;
   let stripped = 0;
@@ -1129,7 +1143,7 @@ export function applyChosen(lines, entries, chosen, protectedTail = []) {
     cur = s.lines;
     stripped += s.stripped;
     asstRemoved += s.emptied;
-    ce = parseEntries(cur);
+    ce = parseEntries(cur, parseLine);
   }
   const removable = chosen.filter((a) => a.block === null);
   if (removable.length) {
@@ -1283,20 +1297,74 @@ function* protectedRecords(lines) {
 export function assertMessageBodiesPreserved(beforeLines, afterLines) {
   const next = protectedRecords(afterLines);
   const reject = () => { throw Object.assign(new Error('正文保护：内容、顺序或覆盖状态变化，拒绝写盘'), {code:'MESSAGE_BODY_CHANGE'}); };
-  for (const previous of protectedRecords(beforeLines)) {
-    const candidate = next.next();
-    if (candidate.done) reject();
-    const current = candidate.value;
-    // restore-thinking 可为原先完全没有思考块的消息补回明确的思考块。
-    if (previous[0] === 'message' && current[0] === 'message' && Array.isArray(previous[2].content) &&
-        Array.isArray(current[2].content) && !previous[2].content.some(b => b?.type === 'thinking')) {
-      current[2].content = current[2].content.filter(b => !(b?.type === 'thinking' && typeof b.thinking === 'string' && !('text' in b)));
+  try {
+    for (const previous of protectedRecords(beforeLines)) {
+      const candidate = next.next();
+      if (candidate.done) reject();
+      const current = candidate.value;
+      // restore-thinking 可为原先完全没有思考块的消息补回明确的思考块。
+      if (previous[0] === 'message' && current[0] === 'message' && Array.isArray(previous[2].content) &&
+          Array.isArray(current[2].content) && !previous[2].content.some(b => b?.type === 'thinking')) {
+        current[2].content = current[2].content.filter(b => !(b?.type === 'thinking' && typeof b.thinking === 'string' && !('text' in b)));
+      }
+      if (!isDeepStrictEqual(previous, current)) reject();
     }
-    if (!isDeepStrictEqual(previous, current)) reject();
-  }
-  if (!next.next().done) reject();
+    if (!next.next().done) reject();
+  } finally { next.return(); }
 }
 
+
+// Decode/verify both files one record at a time. The previous whole-file
+// decode and lines.join() could exceed V8's string limit on large sessions.
+function* strictFileLines(file) {
+  const fd = openSync(file, "r");
+  const buffer = Buffer.allocUnsafe(128 * 1024);
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let fragments = [];
+  try {
+    for (;;) {
+      const bytes = readSync(fd, buffer, 0, buffer.length, null);
+      const text = decoder.decode(buffer.subarray(0, bytes), { stream: bytes > 0 });
+      let start = 0;
+      for (let end; (end = text.indexOf("\n", start)) !== -1; start = end + 1) {
+        fragments.push(text.slice(start, end));
+        const line = fragments.join("");
+        fragments = [];
+        yield line.endsWith("\r") ? line.slice(0, -1) : line;
+      }
+      if (start < text.length) fragments.push(text.slice(start));
+      if (!bytes) break;
+    }
+    if (fragments.length) yield fragments.join("");
+  } finally { closeSync(fd); }
+}
+
+function writeReplacement(file, lines, mode) {
+  const fd = openSync(file, "wx", mode);
+  const write = text => {
+    const data = Buffer.from(text);
+    let offset = 0;
+    while (offset < data.length) {
+      const bytes = writeSync(fd, data, offset, data.length - offset, null);
+      if (!bytes) throw new Error("暂存文件写入未完成");
+      offset += bytes;
+    }
+  };
+  let batch = "";
+  try {
+    for (const line of lines) {
+      if (batch.length + line.length >= 128 * 1024) {
+        if (batch) write(batch);
+        batch = "";
+        write(line);
+        write("\n");
+      } else batch += line + "\n";
+    }
+    if (batch) write(batch);
+    if (!lines.length) write("\n");
+    fsyncSync(fd);
+  } finally { closeSync(fd); }
+}
 
 export function writeWithBackup(file, lines, backupDir, expected = sessionFileRevision(file), beforeReplace = () => {}) {
   assertSessionRevision(file, expected);
@@ -1305,9 +1373,8 @@ export function writeWithBackup(file, lines, backupDir, expected = sessionFileRe
   const temp = mkdtempSync(join(dirname(file), ".session-doctor-"));
   try {
     const next = join(temp, "replacement");
-    writeFileSync(next, lines.join("\n") + "\n", { flag: "wx", mode: expected.mode, flush: true });
-    const readLines = path => new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(path)).split(/\r?\n/);
-    assertMessageBodiesPreserved(readLines(file), readLines(next));
+    writeReplacement(next, lines, expected.mode);
+    assertMessageBodiesPreserved(strictFileLines(file), strictFileLines(next));
     assertSessionRevision(file, expected);
     copyFileSync(file, bk, constants.COPYFILE_EXCL);
     if (statSync(bk, { bigint: true }).size !== expected.size) throw new Error("备份大小与原件不符：" + bk);

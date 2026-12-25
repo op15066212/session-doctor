@@ -15,9 +15,9 @@ const BASE = "";
 /** 统一超时：扫描 200MB 的会话要几秒，给 120 秒；再久就是真挂了。 */
 const TIMEOUT_MS = 120000;
 
-async function request(path, init) {
+async function request(path, init, timeout = TIMEOUT_MS) {
 	const controller = new AbortController();
-	const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+	const timer = timeout ? setTimeout(() => controller.abort(), timeout) : undefined;
 	try {
 		const res = await fetch(BASE + path, { ...init, signal: controller.signal });
 		if (!res.ok) {
@@ -33,7 +33,10 @@ async function request(path, init) {
 		// 拒绝带 reason 与 checks（界面要逐条列出哪条判据红了），传输失败只有一句话。
 		// 压成一个 ok:false 时，界面里「✕ 拒绝」那条分支永远不可达 —— 2026-12-06 实测：
 		// 一次响应 checks 全 true 的执行，被界面上更早的失败行误导成「✕ 失败」。
-		return { ok: true, data, omitted: Number(res.headers.get("X-Session-Omitted") || 0) };
+		return {
+			ok: true, data, omitted: Number(res.headers.get("X-Session-Omitted") || 0),
+			deferred: JSON.parse(res.headers.get("X-Session-Deferred") || "{}"),
+		};
 	} catch (error) {
 		const msg = error?.name === "AbortError"
 			? "请求超时（" + Math.round(TIMEOUT_MS / 1000) + " 秒）"
@@ -50,12 +53,12 @@ import { DEFAULT_KEEP_TURNS } from "./turns.js";
 export const api = {
 	ping: () => request("/api/ping"),
 
-	scan: (keepTurns = DEFAULT_KEEP_TURNS) => request("/api/scan?keepTurns=" + encodeURIComponent(keepTurns)),
+	scan: (keepTurns = DEFAULT_KEEP_TURNS) => request("/api/scan?keepTurns=" + encodeURIComponent(keepTurns), undefined, 0),
 
 	/** entries: [{ entry, entry 内块下标, kind }]；只传用户勾的那几条。 */
 	apply: (path, snapshot, entries, keepTurns = DEFAULT_KEEP_TURNS) => request("/api/apply", {
 		method: "POST",
 		headers: { "content-type": "application/json" },
 		body: JSON.stringify({ path, snapshot, entries, keepTurns }),
-	}),
+	}, 0),
 };

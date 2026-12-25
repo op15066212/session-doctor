@@ -102,7 +102,7 @@ ok("启动有话说（不是静默）", String(live.out).includes("界面"), JSO
 const BROKEN = "const invokedDirectly = (() => { try { return Boolean(process.argv[1]) && resolve(process.argv[1]) === resolve(new URL(import.meta.url).pathname.replace(/^\\/([A-Za-z]:)/, \"$1\")); } catch { return false; } })();";
 const GOOD = readFileSync(join(ROOT, "bin", "session-doctor.mjs"), "utf8");
 const srcStart = GOOD.indexOf("// ── CLI：只有直接跑这个文件时才执行");
-const srcEnd = GOOD.indexOf("if (invokedDirectly) {");
+const srcEnd = GOOD.indexOf("if (isMainThread && invokedDirectly) {");
 if (srcStart < 0 || srcEnd < 0) {
   ok("坏样本：能定位到入口判定段", false, "找不到这段注释或 if，判据失效");
 } else {

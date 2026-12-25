@@ -54,7 +54,7 @@ node bin/session-doctor.mjs --dir "./sessions-copy" --backup "./backups-copy" --
 
 共用备份目录时，先了解下面的[备份与恢复](#备份与恢复)边界。
 
-**为什么找不到某个会话？** 扫描目录及最多两层子目录，按体积从大到小最多取 500 个 JSONL 文件。隐藏子目录及 subagent-artifacts、subagents、pi-async 不参与。可把扫描目录缩小到目标项目。
+**为什么找不到某个会话？** 扫描目录及最多两层子目录，最多取 500 个普通 JSONL 文件；隐藏子目录及 subagent-artifacts、subagents、pi-async 不参与。扫描和修复都在独立线程运行，不按文件体积或固定耗时跳过。文件正在变动、无法读取或独立线程内存耗尽时会明确报出未完成，不能当作扫描通过。可停止目标会话写入后重扫，或用 `--dir` 缩小到单个项目。
 
 ## 备份与恢复
 
