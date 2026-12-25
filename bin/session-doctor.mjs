@@ -36,7 +36,7 @@ import { Worker, isMainThread, parentPort, workerData } from "node:worker_thread
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
 import { answerSet } from './lib/three-layer.mjs';
-import { supersededSummaries, readSession, sessionLines, parseEntries, cutoffIndex, findAnomalies, inspectAnomalies, applyChosen, applyFold, FOLDABLE, STRIPPABLE, measure, verify, writeWithBackup, CLEANABLE, DEFAULTS, applyRelink, applyClean, sessionFileRevision, assertSessionRevision } from "./lib/session-fix.mjs";
+import { supersededSummaries, readSession, sessionLines, parseEntries, cutoffIndex, findAnomalies, inspectAnomalies, applyChosen, applyStripBlocks, assertMessageBodiesPreserved, strictFileLines, applyFold, FOLDABLE, STRIPPABLE, measure, verify, writeWithBackup, CLEANABLE, DEFAULTS, applyRelink, applyClean, sessionFileRevision, assertSessionRevision } from "./lib/session-fix.mjs";
 
 // Packaged Electron has no application-script argument; Node and electron <app> do.
 const args = process.argv.slice(process.type === "browser" && !process.defaultApp ? 1 : 2);
@@ -176,16 +176,24 @@ function groupOf(kind) {
 	return "other";
 }
 
-async function scanOne(f, keepTurns, revision) {
-		assertSessionRevision(f.path, revision);
-		const entries = [], hash = createHash("sha256");
-		for await (const line of sessionLines(f.path, Number(revision.size))) {
-			if (entries.length < SNAPSHOT_MAX) hash.update(line).update("\n");
-			try { entries.push(JSON.parse(line)); } catch { entries.push(null); }
-		}
-		assertSessionRevision(f.path, revision);
-		const snapshot = hash.digest("hex");
+async function inspectSessionFile(path, revision) {
+	assertSessionRevision(path, revision);
+	const entries = [], hash = createHash("sha256");
+	for await (const line of sessionLines(path, Number(revision.size))) {
+		if (entries.length < SNAPSHOT_MAX) hash.update(line).update("\n");
+		try {
+			const entry = JSON.parse(line);
+			// Custom payloads are opaque to anomaly inspection.
+			if (entry?.type === "custom") delete entry.data;
+			entries.push(entry);
+		} catch { entries.push(null); }
+	}
+	assertSessionRevision(path, revision);
+	return { entries, snapshot: hash.digest("hex") };
+}
 
+async function scanOne(f, keepTurns, revision) {
+		const { entries, snapshot } = await inspectSessionFile(f.path, revision);
 		const { anomalies: candidates, deferredRemovals } = inspectAnomalies(entries, { keepTurns });
 		const raw = candidates.map(a => withCandidateId(a, entries));
 		/**
@@ -330,6 +338,61 @@ function readBody(req) {
 	});
 }
 
+// Large block-only repairs preserve every other line and verify the staged file before commit.
+async function repairLargeImages(target, revision, keepTurns, body, backupRoot, json) {
+	const { entries, snapshot } = await inspectSessionFile(target, revision);
+	const stale = () => json(200, { ok: false, stale: true, reason: "选择项已变化，请重新扫描；没有写盘" });
+	if (body.snapshot !== snapshot) return stale();
+	const candidates = new Map(findAnomalies(entries, { keepTurns })
+		.filter(a => a.kind === "stale-image").map(a => [candidateId(a, entries), a]));
+	const wanted = new Map();
+	for (const pick of body.entries) {
+		const a = candidates.get(pick.anomalyId);
+		if (!a || (pick.sig && pick.sig !== a.sig)) return stale();
+		if (!wanted.has(a.entry)) wanted.set(a.entry, []);
+		const list = wanted.get(a.entry);
+		if (!list.some(p => p.block === a.block)) list.push({ ...a, entry: 0 });
+	}
+	let stripped = 0;
+	function* replaceSelected() {
+		let i = 0;
+		for (const line of strictFileLines(target)) {
+			if (!line.trim()) { yield line; continue; }
+			const picks = wanted.get(i++);
+			if (!picks) { yield line; continue; }
+			const result = applyStripBlocks([line], [JSON.parse(line)], picks);
+			if (result.stripped !== picks.length) throw new Error("图片位置已变化，拒绝写盘");
+			stripped += result.stripped;
+			assertMessageBodiesPreserved([line], result.lines);
+			yield result.lines[0];
+		}
+		if (i !== entries.length || stripped !== [...wanted.values()].reduce((sum,list)=>sum+list.length,0)) {
+			throw new Error("待写记录数不匹配，拒绝写盘");
+		}
+	}
+	const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+	// Unselected records must match exactly; only selected records need semantic parsing.
+	function verifyStaged(before, after) {
+		const next = after[Symbol.iterator]();
+		let i = 0;
+		try {
+			for (const original of before) {
+				const staged = next.next();
+				if (staged.done) throw new Error("暂存文件缺少记录");
+				if (original.trim() && wanted.has(i++)) assertMessageBodiesPreserved([original], [staged.value]);
+				else if (original !== staged.value) throw new Error("未选记录变化，拒绝写盘");
+			}
+			if (!next.next().done) throw new Error("暂存文件多出记录");
+		} finally { next.return?.(); }
+	}
+	const { backup } = writeWithBackup(target, replaceSelected(), join(backupRoot, stamp), revision, undefined, verifyStaged);
+	return json(200, {
+		ok: true, partial: false, stripped, removed: 0, folded: 0, rewired: 0, cleaned: 0, relinked: 0,
+		backup: backup.replace(backupRoot + sep, "…/").split(sep).slice(-2).join("/"),
+		sizeMB: +(statSync(target).size / 1048576).toFixed(1),
+	});
+}
+
 async function repairOne(body, sessionsRoot, backupRoot, json) {
 	const keepTurns = parseKeepTurns(body.keepTurns);
 	const foldOpts = { ...FOLD_OPTS, keepTurns };
@@ -342,6 +405,10 @@ async function repairOne(body, sessionsRoot, backupRoot, json) {
 		return;
 	}
 	const revision = sessionFileRevision(target);
+	if (revision.size >= 384n * 1024n * 1024n && Array.isArray(body.entries) && body.entries.length &&
+		body.entries.every(a => a?.kind === "stale-image" && !a.aggregate)) {
+		return repairLargeImages(target, revision, keepTurns, body, backupRoot, json);
+	}
 	const { lines, entries } = await readSession(target);
 	assertSessionRevision(target, revision);
 	// The unchanged lines and parsed records are reused across planning and verification.

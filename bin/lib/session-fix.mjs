@@ -1316,7 +1316,7 @@ export function assertMessageBodiesPreserved(beforeLines, afterLines) {
 
 // Decode/verify both files one record at a time. The previous whole-file
 // decode and lines.join() could exceed V8's string limit on large sessions.
-function* strictFileLines(file) {
+export function* strictFileLines(file) {
   const fd = openSync(file, "r");
   const buffer = Buffer.allocUnsafe(128 * 1024);
   const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -1350,9 +1350,10 @@ function writeReplacement(file, lines, mode) {
       offset += bytes;
     }
   };
-  let batch = "";
+  let batch = "", seen = false;
   try {
     for (const line of lines) {
+      seen = true;
       if (batch.length + line.length >= 128 * 1024) {
         if (batch) write(batch);
         batch = "";
@@ -1361,12 +1362,12 @@ function writeReplacement(file, lines, mode) {
       } else batch += line + "\n";
     }
     if (batch) write(batch);
-    if (!lines.length) write("\n");
+    if (!seen) write("\n");
     fsyncSync(fd);
   } finally { closeSync(fd); }
 }
 
-export function writeWithBackup(file, lines, backupDir, expected = sessionFileRevision(file), beforeReplace = () => {}) {
+export function writeWithBackup(file, lines, backupDir, expected = sessionFileRevision(file), beforeReplace = () => {}, verifyStaged = assertMessageBodiesPreserved) {
   assertSessionRevision(file, expected);
   mkdirSync(backupDir, { recursive: true });
   const bk = join(backupDir, basename(file));
@@ -1374,7 +1375,7 @@ export function writeWithBackup(file, lines, backupDir, expected = sessionFileRe
   try {
     const next = join(temp, "replacement");
     writeReplacement(next, lines, expected.mode);
-    assertMessageBodiesPreserved(strictFileLines(file), strictFileLines(next));
+    verifyStaged(strictFileLines(file), strictFileLines(next));
     assertSessionRevision(file, expected);
     copyFileSync(file, bk, constants.COPYFILE_EXCL);
     if (statSync(bk, { bigint: true }).size !== expected.size) throw new Error("备份大小与原件不符：" + bk);

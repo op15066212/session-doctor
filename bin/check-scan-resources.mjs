@@ -60,6 +60,13 @@ try {
 	const before = await digest(large);
 	const candidate = rows[0].slim[0];
 	assert.ok(candidate, "large file must expose a repair candidate");
+	const rejected = await fetch(base + "/api/apply", {
+		method: "POST", headers: { "content-type": "application/json" },
+		body: JSON.stringify({ path: large, snapshot: "stale", entries: [candidate] }),
+	});
+	assert.equal((await rejected.json()).stale, true);
+	assert.equal(await digest(large), before);
+	assert.equal(existsSync(backup), false);
 	const apply = await fetch(base + "/api/apply", {
 		method: "POST", headers: { "content-type": "application/json" },
 		body: JSON.stringify({ path: large, snapshot: rows[0].snapshot, entries: [candidate] }),
