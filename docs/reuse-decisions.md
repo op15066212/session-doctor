@@ -20,6 +20,10 @@
 | 检查结果如何汇总 | [检查入口](../gate.mjs) | 并行和独占检查共用退出码分类。缺环境、主动跳过与检查进程异常不能混为一类 |
 | 桌面运行时 | [探测器](../bin/lib/electron-env.mjs) | 设置工具、源码启动器和 UI 探针共用探测器，不把自带应用的打包程序当成 Electron 运行时 |
 
+## 窗格尺寸
+
+[splitSize.js](../bin/session-doctor/splitSize.js) 是侧栏与日志尺寸的唯一判据。拖动、重启恢复、窗口缩小走同一规则。尺寸仅在用户拖动时持久化，缩窗不覆盖偏好；双击删除对应偏好并恢复 CSS 默认值。
+
 ## 复用边界
 
 Node.js 提供文件操作和本机网页服务；Electron 提供独立窗口；electron-builder 生成 Windows 安装程序。浏览器依赖的许可见[第三方声明](../bin/session-doctor/vendor/NOTICE.md)。

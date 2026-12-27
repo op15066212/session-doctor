@@ -6,39 +6,26 @@
  */
 import { h, render } from "./vendor/preact.mjs";
 import htm from "./vendor/htm.mjs";
+import { restoreSplits, setSplit } from "./splitSize.js";
 import { savedKeepTurns } from "./turns.js";
 import { api } from "./api.js";
 import { afterApplyScan, PHASE, ALL, getState, totals, setState, subscribe, togglePick, toggleAll, toggleActions, toggleKind, groupPicks, unavailablePicks } from "./store.js";
 import { fmtClock } from "./format.js";
 import { TopBar, ErrorBar, WarnBar, StatusBar, Sidebar, Toolbar, RowList, LogPanel, Splitter, ConfirmDialog } from "./components.js";
 
-// 记住上次拖出来的分割位置：侧栏宽度、日志高度。读不到就用 CSS 默认值。
-// 读到之后必须夹一次（2026-12-10 实测）：日志面板被拖到占满整屏时，h 会被原样存下来，
-// 重启后主面板只剩几十像素，三个页签的列表全看不见——用户以为是页面坏了。
-const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 try {
 	setState({ keepTurns: savedKeepTurns(localStorage.getItem("sd.keepTurns")) });
-	const vw = window.innerWidth || 1200;
-	const vh = window.innerHeight || 800;
-	const w = Number(localStorage.getItem("sd.sideW"));
-	if (Number.isFinite(w) && w > 0) {
-		document.documentElement.style.setProperty("--side-w", clamp(w, 160, Math.max(200, vw * 0.5)) + "px");
-	}
-	const h = Number(localStorage.getItem("sd.logH"));
-	if (Number.isFinite(h) && h > 0) {
-		document.documentElement.style.setProperty("--log-h", clamp(h, 40, Math.max(80, vh * 0.45)) + "px");
-	}
-} catch { /* 隐私模式：忽略 */ }
+} catch { /* 隐私模式 */ }
+restoreSplits();
 
 // 窗口变小（或在更小的屏上重开）时，旧的 --log-h 会再次把主面板压扁：跟着视口重夹。
 window.addEventListener("resize", () => {
 	try {
-		const vw = window.innerWidth || 1200;
-		const vh = window.innerHeight || 800;
-		const cw = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--side-w")) || 0;
-		const ch = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--log-h")) || 0;
-		if (cw > vw * 0.5) document.documentElement.style.setProperty("--side-w", Math.round(vw * 0.5) + "px");
-		if (ch > vh * 0.45) document.documentElement.style.setProperty("--log-h", Math.round(vh * 0.45) + "px");
+		const root = document.documentElement.style;
+		for (const [axis, css] of [["v", "--side-w"], ["h", "--log-h"]]) {
+			const current = parseFloat(root.getPropertyValue(css));
+			if (current > 0) setSplit(axis, current, false);
+		}
 	} catch { /* 忽略 */ }
 });
 

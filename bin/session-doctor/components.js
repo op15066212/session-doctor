@@ -236,26 +236,16 @@ export function Toolbar({ state, onToggleAll, onToggleActions, onToggleKind, onA
  * 这里两个方向各一个把手：侧栏宽度、日志高度。松手后写 localStorage，下次打开还是这个大小。
  * 拖动期间给 body 加 .dragging：全局禁掉选中，否则拖一下就选中一片文字（实测很烦）。
  */
+import { setSplit } from "./splitSize.js";
+
 export function Splitter({ dir }) {
 	const onDown = (e) => {
 		e.preventDefault();
 		const startX = e.clientX; const startY = e.clientY;
-		const root = document.documentElement.style;
-		const side = document.querySelector('.sidebar');
-		const logEl = document.querySelector('.log');
-		const curW = side ? side.getBoundingClientRect().width : 344;
-		const curH = logEl ? logEl.getBoundingClientRect().height : 116;
-		const move = (ev) => {
-			if (dir === 'v') {
-				const w = Math.max(220, Math.min(720, curW + ev.clientX - startX));
-				root.setProperty('--side-w', w + 'px');
-				try { localStorage.setItem('sd.sideW', String(Math.round(w))); } catch { /* 隐私模式 */ }
-			} else {
-				const h = Math.max(60, Math.min(window.innerHeight * 0.72, curH - (ev.clientY - startY)));
-				root.setProperty('--log-h', h + 'px');
-				try { localStorage.setItem('sd.logH', String(Math.round(h))); } catch { /* 隐私模式 */ }
-			}
-		};
+		const pane = document.querySelector(dir === 'v' ? '.sidebar' : '.log');
+		if (!pane) return;
+		const rect = pane.getBoundingClientRect();
+		const move = (ev) => setSplit(dir, dir === 'v' ? rect.width + ev.clientX - startX : rect.height - ev.clientY + startY);
 		const up = () => {
 			document.removeEventListener('mousemove', move);
 			document.removeEventListener('mouseup', up);
@@ -265,11 +255,7 @@ export function Splitter({ dir }) {
 		document.addEventListener('mousemove', move);
 		document.addEventListener('mouseup', up);
 	};
-	return html`<div class=${dir === 'v' ? 'vsplit' : 'hsplit'} onMouseDown=${onDown} title="拖动调整大小（双击复位）" onDblClick=${() => {
-		const root = document.documentElement.style;
-		if (dir === 'v') { root.removeProperty('--side-w'); try { localStorage.removeItem('sd.sideW'); } catch { /* 忽略 */ } }
-		else { root.removeProperty('--log-h'); try { localStorage.removeItem('sd.logH'); } catch { /* 忽略 */ } }
-	}} />`;
+	return html`<div class=${dir === 'v' ? 'vsplit' : 'hsplit'} onMouseDown=${onDown} title="拖动调整大小（双击复位）" onDblClick=${() => setSplit(dir, null)} />`;
 }
 
 /* ── 虚拟列表：TanStack virtual-core ───────────── */

@@ -5,6 +5,7 @@
 | 目标 | 命令 | 关注点 |
 | --- | --- | --- |
 | 确认有哪些检查 | `node gate.mjs --list` | 自动发现的检查，不依赖文档里的固定数字 |
+| 窗格尺寸 | `node bin/check-split-size.mjs` | 拖动、重开和缩窗共用上限；小屏、超大值和无效输入 |
 | 文档引用 | `node bin/check-doc-paths.mjs` | 首页里的路径是否存在 |
 | 扫描范围 | `node bin/check-scan-scope.mjs` | 子目录排除、可识别的会话；`check-scan-resources.mjs` 核对超过旧容量上限的大文件、多文件扫描及修复后备份 |
 | 保护边界 | `node bin/check-protected-boundary.mjs` | 删除压缩链上的悬空编辑后复扫、核对备份与重放；保留压缩起点和保护段引用；含多级编辑、乱序、环和跨轮工具结果 |
