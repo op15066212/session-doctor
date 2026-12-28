@@ -51,7 +51,20 @@ process.once("exit", () => {
 	catch (err) { console.error("沙箱清理失败：", dir, err.message); process.exitCode = 1; }
 });
 writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "probe", version: "1.0.0", main: "main.cjs" }));
-const probeSrc = readFileSync(PROBE_SRC, "utf8");
+// 探针的 Chromium 数据跟随临时应用清理，不使用共享默认配置目录。
+const profilePrelude = `
+(() => {
+	const { app } = require("electron");
+	const { mkdirSync } = require("node:fs");
+	const { join } = require("node:path");
+	for (const name of ["userData", "sessionData"]) {
+		const dir = join(__dirname, "chromium-profile", name);
+		mkdirSync(dir, { recursive: true });
+		app.setPath(name, dir);
+	}
+})();
+`;
+const probeSrc = profilePrelude + readFileSync(PROBE_SRC, "utf8");
 // 生成文件后**先做语法检查**再 spawn：语法坏时 Electron 会弹一个原生错误框
 // 并一直挂着等「确定」，判据就在那里空转到超时（2026-11-25 实测，白等了 20 分钟）。
 const syntax = spawnSync(process.execPath, ["--check", "--input-type=commonjs"], { input: probeSrc, encoding: "utf8" });
