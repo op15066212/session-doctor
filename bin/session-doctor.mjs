@@ -36,6 +36,7 @@ import { Worker, isMainThread, parentPort, workerData } from "node:worker_thread
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
 import { answerSet } from './lib/three-layer.mjs';
+import { recoverInterruptedParent } from "./lib/recover-parent.mjs";
 import { supersededSummaries, readSession, sessionLines, parseEntries, cutoffIndex, findAnomalies, inspectAnomalies, applyChosen, applyStripBlocks, assertMessageBodiesPreserved, strictFileLines, applyFold, FOLDABLE, STRIPPABLE, measure, verify, writeWithBackup, CLEANABLE, DEFAULTS, applyRelink, applyClean, sessionFileRevision, assertSessionRevision } from "./lib/session-fix.mjs";
 
 // Packaged Electron has no application-script argument; Node and electron <app> do.
@@ -475,6 +476,20 @@ json(200, { ok: true, folded: 0, removed: 0, partial: false, note: "这一类已
 	// 反过来（先删再折）会让折叠用到的 entry 下标整体错位——删掉第 5 行之后，
 	// 原来的第 9 行变成第 8 行，而 chosen 里记的还是 9，折的就成了别的块。
 	// 四步的顺序是判过的：接链与清签名都不改行数，折叠也不改行数，删除必须最后。
+	if (chosen.length === 1 && chosen[0].kind === "broken-link" && chosen[0].entry < scanEnd) {
+		const restored = await recoverInterruptedParent(target, backupRoot, lines, entries, chosen[0].entry);
+		if (restored) {
+			const check = verify(measureLines(lines), measureLines(restored), { relinked: 1 });
+			if (check.ok) {
+				const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+				const { backup } = writeWithBackup(target, restored, join(backupRoot, stamp), revision);
+				json(200, { ok: true, partial: false, relinked: 1, restoredParents: 1, removed: 0,
+					sizeMB: +(statSync(target).size / 1048576).toFixed(1),
+					backup: backup.split(sep).slice(-2).join("/"), checks: check.checks });
+				return;
+			}
+		}
+	}
 	// 反过来先删再接链，chosen 里的下标整体错位，接的就是别的条目。
 	const rl = applyRelink(sourceLines, sourceEntries, chosen);
 	const cleanIds = chosen.filter((a) => CLEANABLE.includes(a.kind)).map((a) => entries[a.entry]?.id).filter((id) => typeof id === 'string');
