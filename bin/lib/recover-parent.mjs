@@ -19,13 +19,23 @@ export async function recoverInterruptedParent(file, backupRoot, lines, entries,
     ids.set(entry.id, ids.has(entry.id) ? -1 : position);
   }
   if (ids.has(missing) || ids.get(child.id) !== index) return null;
+  // Do not also repair a branch the user did not select.
+  if (entries.filter(entry => entry?.parentId === missing).length !== 1) return null;
+  const pivot = Date.parse(child.timestamp);
+  if (!Number.isFinite(pivot)) return null;
 
   let dirs;
   try {
     if (lstatSync(backupRoot).isSymbolicLink()) return null;
     dirs = readdirSync(backupRoot, { withFileTypes: true })
       .filter(d => d.isDirectory() && /^\d{4}-\d{2}-\d{2}T[\d-]+Z$/.test(d.name))
-      .map(d => d.name).sort().reverse();
+      .map(d => d.name)
+      .sort((a, b) => {
+        // The closest snapshot to the interrupted turn is useful even when many
+        // more recent repairs have backed up only the already broken history.
+        const timeOf = name => Date.parse(name.replace(/T(\d\d)-(\d\d)-(\d\d)-(\d+)Z$/, 'T$1:$2:$3.$4Z'));
+        return Math.abs(timeOf(a) - pivot) - Math.abs(timeOf(b) - pivot) || a.localeCompare(b);
+      });
   } catch { return null; }
 
   let recovered, used = 0;

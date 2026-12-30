@@ -29,9 +29,12 @@ const saved = join(dir, 'sample.jsonl');
 writeFileSync(file, broken);
 mkdirSync(dir, { recursive: true });
 const scan = async () => (await (await fetch(base + 'scan?keepTurns=0')).json()).find(x => x.path === file);
-const apply = async () => {
-  const picks = (await scan()).anomalies.filter(x => x.kind === 'broken-link');
-  assert.equal(picks.length, 1);
+const apply = async (mixed = false) => {
+  const anomalies = (await scan()).anomalies;
+  const broken = anomalies.filter(x => x.kind === 'broken-link');
+  const picks = mixed ? [...broken, ...anomalies.filter(x => x.kind === 'stale-custom')] : broken;
+  assert.equal(broken.length, 1);
+  assert.equal(picks.length, mixed ? 2 : 1);
   return (await fetch(base + 'apply', { method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ path: file, keepTurns: 0, entries: picks }) })).json();
 };
@@ -42,7 +45,9 @@ try {
     jsonl([header, first, { ...missing, message: { ...missing.message, content: [{ type: 'text', text: 'unrelated' }] } }, next, last])]) {
     if (unsafe !== null) writeFileSync(saved, unsafe);
     const result = await apply();
-    assert.equal(result.ok, false, JSON.stringify(result));
+    assert.equal(result.partial, true, JSON.stringify(result));
+    assert.equal(result.relinked ?? 0, 0);
+    assert.equal(result.backup, null);
     assert.equal(readFileSync(file, 'utf8'), broken);
   }
   writeFileSync(saved, full);
@@ -51,8 +56,20 @@ try {
   assert.equal(fixed.relinked, 1);
   assert.equal(fixed.restoredParents, 1);
   assert.equal(readFileSync(file, 'utf8'), full);
-  assert.equal(readFileSync(join(backups, fixed.backup), 'utf8'), broken);
+  assert.equal(readFileSync(join(backups, ...fixed.backup.split('/').slice(-2)), 'utf8'), broken);
   assert.equal((await scan()).anomalies.some(x => x.kind === 'broken-link'), false);
+  const states = Array.from({ length: 4 }, (_, i) => ({
+    type: 'custom', customType: 'goal-state', id: 'state' + i, parentId: i ? 'state' + (i-1) : 'last',
+    timestamp: '2026-12-28T00:00:05.000Z', data: { i }
+  }));
+  writeFileSync(file, jsonl([header, first, next, last, ...states]));
+  const combined = await apply(true);
+  assert.equal(combined.ok, true, JSON.stringify(combined));
+  assert.equal(combined.restoredParents, 1);
+  assert.equal(combined.removed, 1);
+  const after = readFileSync(file,'utf8');
+  assert.equal(after, jsonl([header, first, missing, next, last, ...states.slice(1).map((s,i)=>i ? s : {...s,parentId:'last'})]));
+  assert.equal((await scan()).anomalies.some(a => ['broken-link','stale-custom'].includes(a.kind)), false);
   console.log('PASS original interrupted parent restored; missing, foreign, cyclic and nonempty backups rejected');
 } finally {
   await server.close();
