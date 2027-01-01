@@ -296,7 +296,6 @@ const cardNums = (text) => {
 		rem: Number((t.match(/可删 (\d+)/) || [0, 0])[1]),
 		fold: Number((t.match(/可折 (\d+)/) || [0, 0])[1]) + Number((t.match(/可移除块 (\d+)/) || [0, 0])[1]),
 		rel: Number((t.match(/可接 (\d+)/) || [0, 0])[1]),
-		report: Number((t.match(/仅提示 (\d+)/) || [0, 0])[1]),
 		clean: Number((t.match(/可清 (\d+)/) || [0, 0])[1]),
 	};
 };
@@ -317,7 +316,7 @@ const WHY_NOT_ROWS = "（rows 是视口内的行数，虚拟化会少渲）";
 	// 2026-12-11 口径统一：聚合行按真实条数计，所以比较对象是顶栏异常数（totals），
 	// 不再是视口里的行数 —— 那是行数口径的旧产物。
 	const n = Number(res.afterScan.nAnom);
-	const ok1 = sum.rem + sum.fold + sum.rel + sum.clean + sum.report === n;
+	const ok1 = sum.rem + sum.fold + sum.rel + sum.clean === n;
 	if (!ok1) bad1 = 1;
 	detail += "汇总卡 " + sum.rem + "+" + sum.fold + "+" + sum.rel + "+" + sum.clean + (ok1 ? " == " : " != ") + "条 " + n +
 		" （顶栏异常）";
@@ -333,7 +332,7 @@ const WHY_NOT_ROWS = "（rows 是视口内的行数，虚拟化会少渲）";
 	if (!sel?.selCardMeta) {
 		bad2 = 1;
 		detail += "；未选中样本卡片";
-	} else if (sc.rem + sc.fold + sc.rel + sc.clean + sc.report !== n) {
+	} else if (sc.rem + sc.fold + sc.rel + sc.clean !== n) {
 		bad2 = 1;
 		detail += "；选中卡 " + sc.rem + "+" + sc.fold + "+" + sc.rel + "+" + sc.clean + " != " + n + " 条" + WHY_NOT_ROWS;
 	} else {

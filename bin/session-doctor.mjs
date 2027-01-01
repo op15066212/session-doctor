@@ -37,7 +37,7 @@ import { homedir } from "node:os";
 import { createHash } from "node:crypto";
 import { answerSet } from './lib/three-layer.mjs';
 import { recoverInterruptedParent } from "./lib/recover-parent.mjs";
-import { supersededSummaries, readSession, sessionLines, parseEntries, cutoffIndex, findAnomalies, inspectAnomalies, applyChosen, applyStripBlocks, assertMessageBodiesPreserved, strictFileLines, applyFold, FOLDABLE, STRIPPABLE, measure, verify, writeWithBackup, CLEANABLE, DEFAULTS, applyRelink, applyClean, sessionFileRevision, assertSessionRevision } from "./lib/session-fix.mjs";
+import { supersededSummaries, readSession, sessionLines, parseEntries, cutoffIndex, findAnomalies, applyChosen, applyStripBlocks, assertMessageBodiesPreserved, strictFileLines, applyFold, FOLDABLE, STRIPPABLE, measure, verify, writeWithBackup, CLEANABLE, DEFAULTS, applyRelink, applyClean, sessionFileRevision, assertSessionRevision } from "./lib/session-fix.mjs";
 
 // Packaged Electron has no application-script argument; Node and electron <app> do.
 const args = process.argv.slice(process.type === "browser" && !process.defaultApp ? 1 : 2);
@@ -195,7 +195,9 @@ async function inspectSessionFile(path, revision) {
 
 async function scanOne(f, keepTurns, revision) {
 		const { entries, snapshot } = await inspectSessionFile(f.path, revision);
-		const { anomalies: candidates, deferredRemovals } = inspectAnomalies(entries, { keepTurns });
+		// A malformed file cannot pass the pre-write integrity check.
+		const scannable = !entries.includes(null);
+		const candidates = scannable ? findAnomalies(entries, { keepTurns }) : [];
 		const raw = candidates.map(a => withCandidateId(a, entries));
 		/**
 		 * 同类超过 SAME_KIND_CAP 条就折叠成**一条聚合项**。
@@ -227,10 +229,9 @@ async function scanOne(f, keepTurns, revision) {
 			sizeMB: +(f.size / 1048576).toFixed(1),
 			entries: entries.length,
 			anomalies,
-			deferredRemovals,
 		// 大体积口径照 pi-context-shake 的公开阈值（工具结果/文本 > 2048 字节，同样跳过最近大轮）。
 		// 复用同一个 findAnomalies，只换 opts —— 不另写一套判定。
-		slim: findAnomalies(entries, { minBytes: 2048, keepTurns })
+		slim: (scannable ? findAnomalies(entries, { minBytes: 2048, keepTurns }) : [])
 			// 老轮次图片走「摘块」（STRIPPABLE），所以两者都要收，否则它根本到不了界面。
 		.filter((a) => FOLDABLE.includes(a.kind) || STRIPPABLE.includes(a.kind))
 			.sort((x, y) => y.bytes - x.bytes)

@@ -47,7 +47,7 @@ const ui = (await import("node:fs")).readFileSync(new URL("./session-doctor/app.
 const components = (await import("node:fs")).readFileSync(new URL("./session-doctor/components.js", import.meta.url), "utf8");
 ok("执行日志区分接链成功、跳过和逐项原因", ui.includes("接链成功 ") && ui.includes("接链跳过 ") && ui.includes("relinkSkipReasons") && ui.includes("x.reason"));
 ok("全选计数包含全部异常", components.includes("const allCount = anomalies.reduce") && components.includes("const allPicked = anomalies.reduce"));
-ok("负样本：只报告断链仍可全选", components.includes("const anomalies = visibleAnomalies(state)") && components.includes("onToggleAll()"));
+ok("全选只计可执行项", components.includes("const anomalies = visibleAnomalies(state).filter(canExecute)") && components.includes("onToggleAll()"));
 
 ok("候选 ID 从勾选请求透传到服务端", (await import("node:fs")).readFileSync(new URL("./session-doctor/store.js", import.meta.url), "utf8").includes("repairCandidateId") && (await import("node:fs")).readFileSync(new URL("./session-doctor.mjs", import.meta.url), "utf8").includes("repairCandidateId"));
 const repairLines = [
@@ -93,8 +93,8 @@ const whitespaceProtectedRows = [
   { type: "compaction", id: "ws-compact", parentId: "ws-kept", firstKeptEntryId: "ws-kept" },
 ];
 const whitespaceAnomalies = findAnomalies(whitespaceProtectedRows, { keepTurns: 0 });
-ok("compaction 保留链空白正文不再报告为可删", !whitespaceAnomalies.some((a) => a.kind === KIND.WS_ONLY && a.entry === 0));
-const whitespaceForced = applyRemoval(whitespaceProtectedRows.map((e) => JSON.stringify(e)), whitespaceProtectedRows, [{ entry: 0, block: null, kind: KIND.WS_ONLY }]);
+ok("compaction 保留链空白正文不再报告为可删", !whitespaceAnomalies.some((a) => a.kind === "whitespace-only" && a.entry === 0));
+const whitespaceForced = applyRemoval(whitespaceProtectedRows.map((e) => JSON.stringify(e)), whitespaceProtectedRows, [{ entry: 0, block: null, kind: "whitespace-only" }]);
 ok("旧客户端空白正文删除请求保留 compaction 起点", whitespaceForced.lines.some((line) => JSON.parse(line).id === "ws-kept"));
 
 

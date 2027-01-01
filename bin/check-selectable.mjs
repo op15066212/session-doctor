@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {ALL, setState, getState, pickKey, picked, groupPicks, kindGroups, toggleAll, toggleActions, toggleKind, togglePick, pickKinds, unavailablePicks} from './session-doctor/store.js';
+import {ALL, totals, visibleAnomalies, setState, getState, pickKey, picked, groupPicks, kindGroups, toggleAll, toggleActions, toggleKind, togglePick, pickKinds, unavailablePicks} from './session-doctor/store.js';
 import {canExecute} from './session-doctor/kinds.js';
 
 const blank = {kind:'whitespace-only',entry:0,block:null,bytes:0};
@@ -8,6 +8,8 @@ const link = {...missing,entry:2,repairCandidateId:'verified'};
 const good = {...blank,kind:'zero-token',bytes:42};
 const files = Array.from({length:4},(_,i)=>({name:'f'+i,anomalies:[blank]}));
 setState({files,cur:ALL,picks:new Set()});
+assert.deepEqual(visibleAnomalies(),[]);
+assert.equal(totals().anomalies,0);
 toggleAll();
 assert.equal(getState().picks.size,0,'four reports cannot be selected');
 for(const row of [blank,missing,{...blank,kind:'future'},{...blank,kind:'constructor'}]){
@@ -38,5 +40,16 @@ assert.equal(picked().n,1);
 setState({picks:new Set([pickKey(0,blank),pickKey(0,missing)])});
 assert.equal(picked().n,0);
 assert.deepEqual(groupPicks(),[]);
-assert.equal(unavailablePicks().length,2);
+assert.equal(unavailablePicks().length,0);
+assert.equal(visibleAnomalies().length,2);
 console.log('PASS report-only, mixed, stale and scoped selections');
+
+const {findAnomalies} = await import('./lib/session-fix.mjs');
+const row = (id,parentId,timestamp)=>({id,parentId,timestamp,type:'message',message:{role:'assistant',content:[{type:'text',text:'  '}]}});
+const first=row('first','lost','2026-01-01T00:00:00Z');
+const later=row('next','first','2026-01-01T00:00:01Z');
+const hits=rows=>findAnomalies(rows,{keepTurns:0}).map(a=>a.kind);
+assert.deepEqual(hits([first,later]),[]);
+assert.deepEqual(hits([later,first]),[]);
+assert.deepEqual(hits([first,{...later,parentId:'lost'}]),['broken-link']);
+assert.deepEqual(hits([first,{type:'compaction',id:'c',parentId:'first',firstKeptEntryId:'lost'}]),[]);

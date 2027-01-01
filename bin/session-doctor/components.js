@@ -89,7 +89,7 @@ export function StatusBar({ state }) {
 	return html`
 		<div class="bar">
 			<span class="stat"><i>文件</i><b id="nFiles">${scanned ? t.files : "—"}</b></span>
-			<span class="stat"><i>异常</i><b id="nAnom">${scanned ? t.anomalies : "—"}</b></span>
+			<span class="stat"><i>可处理</i><b id="nAnom">${scanned ? t.anomalies : "—"}</b></span>
 			<span class="stat"><i>可省</i><b id="nSave">${scanned ? fmtMB(t.bytes) : "—"}</b></span>
 			
 			<span class="stat accent"><i>已勾选</i><b id="nPick">${p.n}</b></span>
@@ -141,14 +141,13 @@ export function Sidebar({ state, onSelect }) {
 					cls=${"card summary" + (state.cur === ALL ? " sel" : "")}
 					name="本次扫描" size=${t.files + " 个"}
 					meta=${[
-						[t.anomalies + " 条异常", ""],
+						[t.anomalies + " 项可处理", ""],
 						t.removable ? ["可删 " + t.removable, "warn"] : null,
 						t.stripped ? ["可移除块 " + t.stripped, "warn"] : null,
 						t.foldable ? ["可折 " + t.foldable, "warn"] : null,
 						t.relink ? ["可接 " + t.relink, "info"] : null,
 						t.clean ? ["可清 " + t.clean, "info"] : null,
-						t.report ? ["仅提示 " + t.report, "info"] : null,
-						t.anomalies === 0 ? ["范围内未发现异常", "good"] : null,
+						t.anomalies === 0 ? ["范围内无可修复项", "good"] : null,
 						["省 " + fmtMB(t.bytes), ""],
 					]}
 					onClick=${() => onSelect(ALL)} />
@@ -167,8 +166,7 @@ export function Sidebar({ state, onSelect }) {
 							ft.foldable ? ["可折 " + ft.foldable, "warn"] : null,
 							ft.relink ? ["可接 " + ft.relink, "info"] : null,
 							ft.clean ? ["可清 " + ft.clean, "info"] : null,
-							ft.report ? ["仅提示 " + ft.report, "info"] : null,
-							ft.anomalies === 0 ? ["正常", "good"] : null,
+							ft.anomalies === 0 ? ["无可修复项", "good"] : null,
 							["省 " + fmtMB(ft.bytes), ""],
 						]}
 						onClick=${() => onSelect(i)} />`
@@ -307,7 +305,7 @@ export function RowList({ state, onToggle }) {
 		const files = file ? [file] : state.files;
 		const ok = !busy && state.phase === PHASE.IDLE && state.stamp && files.length > 0;
 		const heading = busy ? (state.phase === PHASE.SCAN ? "正在扫描会话" : "正在处理")
-			: state.phase === PHASE.ERROR ? "检查未完成" : ok ? "本次检查范围内未发现异常" : "暂无扫描结果";
+			: state.phase === PHASE.ERROR ? "检查未完成" : ok ? "本次检查范围内无可修复项" : "暂无扫描结果";
 		return html`<div class="vwrap" ref=${parentRef}>
 			<div class="empty overview" role="status">
 				<div class=${ok ? "seal valid" : "seal"} aria-hidden="true">${ok ? "✓" : busy ? "…" : "—"}</div>
@@ -353,7 +351,7 @@ const items = virtualizer.getVirtualItems().filter((vi) => vi.index >= 0 && vi.i
 								<span class="bytes">${a.aggregate ? "×" + a.count : fmtBytes(a.bytes)}</span>
 								${wide ? html`<span class="file" title=${a.fileName || "全部会话"}>${a.fileName ? shortName(a.fileName, 18) : "全部会话"}</span>` : null}
 								<span class="why" title=${a.why || meta.why}>
-									${executable ? "" : "仅提示，保留原文 · "}${a.why || meta.why}
+									${a.why || meta.why}
 									${a.preview ? html` <small>${a.preview}</small>` : null}
 								</span>
 							</div>`;

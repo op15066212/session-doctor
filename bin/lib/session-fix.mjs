@@ -8,7 +8,6 @@ import readline from "node:readline";
 import { canCleanSignature, hasThinkingSignature, stripThinkingSignatures } from "./signature-policy.mjs";
 
 export const KIND = {
-  BAD_LINE: "bad-line",
   ZERO_TOKEN: "zero-token",
   DUP_SYSTEM: "dup-system",
   DANGLING_EDIT: "dangling-edit",
@@ -18,7 +17,6 @@ export const KIND = {
   // 语义类（2026-11-25 移植：LobeHub / Claude Code 会话恢复的三条过滤器，按 pi 的结构改写）
   UNRESOLVED_TOOLCALL: "unresolved-toolcall",  // toolCall 无对应 toolResult（摘块，不删条目）
   DEAD_CALL: 'dead-call-only',
-  WS_ONLY: "whitespace-only",                  // 只有空白文本
   // 悬空父指针：parentId 指向一个本文件里不存在的 id。
   // 2026-11-26 实测：一条 assistant 的 parentId 指向从没落盘的 id，leaf 往回走一步就停住，
   // 前端只渲染断点之后的 9 轮 —— 前面 4000 多条 entry 还在文件里，却看不见。
@@ -409,6 +407,39 @@ export function supersededSummaries(entries) {
   }
   return safe;
 }
+function safePredecessor(entries, parentOf) {
+  const order = [];
+  for (let i = 0; i < entries.length; i += 1) {
+    const e = entries[i];
+    if (e && typeof e.id === "string" && typeof e.timestamp === "string") order.push({ e, i });
+  }
+  order.sort((a, b) => (a.e.timestamp < b.e.timestamp ? -1 : a.e.timestamp > b.e.timestamp ? 1 : a.i - b.i));
+  const posOf = new Map(order.map((x, k) => [x.e.id, k]));
+
+  const isSelfOrAncestor = (candId, nodeId) => {
+    const seen = new Set();
+    for (let cur = candId; cur; cur = parentOf.get(cur)) {
+      if (cur === nodeId || seen.has(cur)) return true;
+      seen.add(cur);
+    }
+    return false;
+  };
+
+  return e => {
+    const k = posOf.get(e.id);
+    let next = null;
+    if (k !== undefined) {
+      for (let j = k - 1; j >= 0; j -= 1) {
+        const cand = order[j].e.id;
+        if (cand === e.id) continue;
+        if (isSelfOrAncestor(cand, e.id)) continue;
+        next = cand; break;
+      }
+    }
+    return next;
+  };
+}
+
 export function inspectAnomalies(entries, opts = {}) {
   const o = { ...DEFAULTS, ...opts };
   const end = cutoffIndex(entries, o.keepTurns);
@@ -469,10 +500,7 @@ export function judgeEntries(entries, o, idx) {
         why: '所有后续分支都有更新的压缩摘要，只折叠这份旧摘要', preview: 'compaction'});
     }
     const e = entries[i];
-    if (!e) {
-      out.push({ entry: i, block: null, kind: KIND.BAD_LINE, bytes: bytesOf(""), why: "这一行不是合法 JSON，读不出条目" });
-      continue;
-    }
+    if (!e) continue;
     const m = e.message ?? {};
 
     if (emptyShell(e) && ['aborted', 'error'].includes(m.stopReason) &&
@@ -511,15 +539,9 @@ export function judgeEntries(entries, o, idx) {
 
     }
 
-    // 空白文本只提示，绝不删除。
+    // 只识别可移除的孤立调用。
     if (m.role === "assistant" && Array.isArray(m.content) && m.content.length && i < cut) {
-      const types = m.content.map((b) => b?.type);
-      const onlyWsText = types.every((t) => t === "text") && m.content.every((b) => !String(b.text || "").trim());
       const onlyDeadCalls = deadCallShell(e) && m.content.every((b) => deadCalls.has(b.id));
-      if (onlyWsText && !compactionProtectedIds.has(e.id)) {
-        out.push({ entry: i, block: null, kind: KIND.WS_ONLY, bytes: 0, why: "全部文本块都是空白：模型返回了空正文" });
-        continue;
-      }
       if (onlyDeadCalls && !compactionProtectedIds.has(e.id)) {
         // 整条只有死调用、没有正文：删条目（与 Claude Code 一致）
         out.push({ entry: i, block: null, kind: KIND.DEAD_CALL, bytes: 0, why: '只有未闭环的工具调用，无正文' });
@@ -573,13 +595,16 @@ export function judgeEntries(entries, o, idx) {
       }
     }
   }
-  // 悬空父指针：单独一趟，与块级判定无关。判的是「父指针指向的 id 在不在本文件里」。
+  // 有断链时才建立时间索引，扫描与执行共用安全前序规则。
+  let predecessor;
   for (let i = 0; i < entries.length; i += 1) {
     const e = entries[i];
     if (!e || typeof e.id !== "string") continue;
     const p = e.parentId;
     if (typeof p !== "string" || !p) continue;
-    if (ids.has(p)) continue;
+    if (ids.has(p) || e.type === "compaction" || typeof e.timestamp !== "string") continue;
+    predecessor ??= safePredecessor(entries, new Map(entries.map(row => [row?.id, row?.parentId])));
+    if (!predecessor(e)) continue;
     out.push({
       entry: i, block: null, kind: KIND.BROKEN_LINK, bytes: 0,
       why: "父指针指向的条目不在本文件里（链在这里断，断点之后的全看不见）",
@@ -621,10 +646,11 @@ export function judgeEntries(entries, o, idx) {
         cur = entryById.get(cur)?.parentId ?? null;
       }
     }
-    out.push({ entry: i, block: null, kind: candidateOnParentChain ? KIND.REPAIRABLE_COMPACTION : KIND.BROKEN_COMPACTION, bytes: 0,
-      repairCandidateId: candidateOnParentChain ? candidateId : null,
+    if (!candidateOnParentChain || !candidateId?.trim() || !ids.has(candidateId)) continue;
+    out.push({ entry: i, block: null, kind: KIND.REPAIRABLE_COMPACTION, bytes: 0,
+      repairCandidateId: candidateId,
       why: "compaction.firstKeptEntryId 不在该压缩点的父链上；Pi 投影会漏掉保留上下文",
-      preview: "firstKeptEntryId " + String(e.firstKeptEntryId ?? "<missing>").slice(0, 8) + (candidateOnParentChain ? "；祖先 compaction 保留点可验证" : "；无可验证修复来源") });
+      preview: "firstKeptEntryId " + String(e.firstKeptEntryId ?? "<missing>").slice(0, 8) + "；保留点已核对父链" });
   }
 
   // Offer only known-compatible signatures. Also inspect the latest replacement layer.
@@ -970,26 +996,7 @@ export function applyRelink(lines, entries, chosen) {
   for (const e of entries) if (e && typeof e.id === "string") ids.add(e.id);
   const parentOf = new Map();
   for (const e of entries) if (e?.id) parentOf.set(e.id, typeof e.parentId === "string" ? e.parentId : null);
-  const order = [];
-  const hasBrokenLinks = picked.some((a) => a.kind === KIND.BROKEN_LINK);
-  if (hasBrokenLinks) {
-    for (let i = 0; i < entries.length; i += 1) {
-      const e = entries[i];
-      if (e && typeof e.id === "string" && typeof e.timestamp === "string") order.push({ e, i });
-    }
-    order.sort((a, b) => (a.e.timestamp < b.e.timestamp ? -1 : a.e.timestamp > b.e.timestamp ? 1 : a.i - b.i));
-  }
-  const posOf = new Map(order.map((x, k) => [x.e.id, k]));
-
-  const isSelfOrAncestor = (candId, nodeId) => {
-    let cur = candId; let guard = 0;
-    while (cur && guard < 1000000) {
-      if (cur === nodeId) return true;
-      cur = parentOf.get(cur) ?? null; guard += 1;
-    }
-    return false;
-  };
-
+  const predecessor = picked.some(a => a.kind === KIND.BROKEN_LINK) ? safePredecessor(entries, parentOf) : () => null;
   const want = new Set();
   for (const a of picked) {
     const e = byIndex.get(a.entry);
@@ -1029,16 +1036,7 @@ export function applyRelink(lines, entries, chosen) {
     }
     const p = e.parentId;
     if (typeof p !== "string" || !p || ids.has(p)) { out.push(line); continue; }
-    const k = posOf.get(e.id);
-    let next = null;
-    if (k !== undefined) {
-      for (let j = k - 1; j >= 0; j -= 1) {
-        const cand = order[j].e.id;
-        if (cand === e.id) continue;
-        if (isSelfOrAncestor(cand, e.id)) continue;
-        next = cand; break;
-      }
-    }
+    const next = predecessor(e);
     if (!next) {
       skipped += 1;
       skipReasons.push({ entry: entries.findIndex((x) => x?.id === e.id), kind: KIND.BROKEN_LINK, reason: "没有安全的时间前序父条目，未猜测接链" });

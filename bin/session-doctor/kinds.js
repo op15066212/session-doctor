@@ -18,7 +18,7 @@ export const KINDS = {
 	"dup-system":          { label: "重复快照", action: "remove", tone: "rem",  why: "与后面某条 system 快照内容完全相同（只保留最后一份）" },
 	"dangling-edit":       { label: "悬空编辑", action: "remove", tone: "rem",  why: "targetId 已不存在，replacement 为 null" },
 	'dead-call-only': { label: '孤立调用', action: 'remove', tone: 'rem', why: '只含没有结果的工具调用，没有对话正文' },
-	"whitespace-only":     { label: "空白正文", action: "info", tone: "info", why: "正文属于用户或 AI 内容，不允许删除；需要修复请人工检查" },
+
 	"unresolved-toolcall": { label: "死调用",   action: "strip",  tone: "fold", why: "工具调用没有对应的结果（中断留下的死引用）" },
 	// 链上图片超过单次请求上限（上游原文写 20 张）：每轮请求都 400，会话永久卡死。
 	// 会话本身看起来一切正常，只是再也发不出话 —— 所以它必须单独一类、单独可见。
@@ -29,10 +29,10 @@ export const KINDS = {
 	'old-summary': { label: '旧摘要', action: 'fold', tone: 'fold', why: '所有分支均已有更新摘要，只缩短旧摘要' },
 	"big-toolcall":        { label: "长参数",   action: "fold",   tone: "fold", why: "老轮次的超长工具参数" },
 	"broken-link":         { label: "断链",     action: "relink", tone: "rel",  why: "父指针指向的条目不在文件里：接回时间上紧邻的前一条，一个字节不删" },
-	"broken-compaction":   { label: "压缩起点断链", action: "relink", tone: "rel",  why: "firstKeptEntryId 不在 compaction 父链；仅有可验证候选时修复，否则逐项报告失败原因" },
+	"broken-compaction":   { label: "压缩起点断链", action: "relink", tone: "rel",  why: "firstKeptEntryId 不在 compaction 父链；仅有可验证候选时修复" },
 	"repairable-compaction": { label: "压缩起点可修", action: "relink", tone: "rel", why: "旧版 firstKeptEntryIndex 唯一指向父链条目，可安全恢复保留起点" },
 	"thinking-signature":  { label: "思考签名", action: "clean",  tone: "clean", why: "思考块的 API 签名（openai-completions 忽略；anthropic 必需，别清错协议）" },
-	"bad-line":            { label: "坏行",     action: "info",   tone: "info", why: "这一行不是合法 JSON" },
+
 	'context-edit-stale': { label: '旧空标记', action: 'remove', tone: 'rem', why: '只移除被覆盖的空标记，所有带内容的改写保留' },
 };
 
@@ -60,5 +60,5 @@ export const actionOf = (kind) => metaOf(kind).action;
 // relink 只有扫描给出可信候选时才可执行；kind 本身不足以证明可修。
 export function canExecute(a) {
 	const meta = metaOf(a?.kind);
-	return meta.action !== "info" && (a?.kind !== "broken-compaction" || (typeof a.repairCandidateId === "string" && a.repairCandidateId.trim().length > 0));
+	return meta.action !== "info" && (!["broken-compaction", "repairable-compaction"].includes(a?.kind) || a?.aggregate === true || (typeof a.repairCandidateId === "string" && a.repairCandidateId.trim().length > 0));
 }

@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { canExecute } from './session-doctor/kinds.js';
 import { measure } from './lib/session-fix.mjs';
 
 const root = mkdtempSync(join(tmpdir(), 'doctor-boundary-'));
@@ -34,19 +33,16 @@ try {
       writeFileSync(file, original, { flag: 'wx' });
       const scan = await fetch(url + 'scan?keepTurns=' + keepTurns);
       const info = (await scan.json()).find(f => f.path === file);
-      const picks = info.anomalies.filter(a => a.kind === 'whitespace-only');
-      assert.equal(picks.length, 1, "空白正文只能以信息项显示");
-      assert.equal(canExecute(picks[0]), false);
-      // 先按全范围扫描，模拟用户改动保护轮数前保存的旧选择。
-      const full = await (await fetch(url + 'scan?keepTurns=0')).json();
-      const old = full.find(f => f.path === file).anomalies.filter(a => a.kind === 'whitespace-only');
-      assert.equal(old.length, 1);
+      assert.deepEqual(info.anomalies, []);
+      const full = await (await fetch(url + "scan?keepTurns=0")).json();
+      assert.deepEqual(full.find(f => f.path === file).anomalies, []);
+      const old = [{entry:entries.findIndex(e=>e.id==="b"),block:null,kind:"whitespace-only",anomalyId:"obsolete"}];
       const res = await fetch(url + "apply", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: file, keepTurns, entries: scenario === "safe" ? picks : old }) });
+        body: JSON.stringify({ path: file, keepTurns, entries: old }) });
       const result = await res.json();
       const after = readFileSync(file, "utf8");
-      assert.equal(result.removed, 0, JSON.stringify(result));
-      assert.equal(result.backup, null);
+      assert.equal(result.stale, true, JSON.stringify(result));
+      assert.ok(!result.backup && !result.removed);
       assert.equal(after, original, "不允许删改正文，原始 JSONL 必须逐字保留");
       assert.equal(measure(after.trimEnd().split('\n')).orphan, 0);
     }
@@ -125,7 +121,7 @@ try {
   assert.ok(call);
   const locked = await boundaryScan(3);
   assert.equal(locked.anomalies.some(a=>a.entry===1),false);
-  assert.equal(locked.deferredRemovals,1);
+  assert.ok(!Object.hasOwn(locked,"deferredRemovals"));
   assert.equal((await boundaryApply(call,3)).stale,true);
   assert.equal(readFileSync(boundaryFile,'utf8'),boundaryText);
   const moved = await boundaryApply(call,2);

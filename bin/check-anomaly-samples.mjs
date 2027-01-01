@@ -56,22 +56,22 @@ function kindsOf(entries, opts) {
 const CASES = [
   {
     name: "bad-line：一行不是合法 JSON",
-    // readSession 把解析失败的行变成 null；判定源认 null 为 bad-line。
+    // readSession 把解析失败的行变成 null；保留原始数据，不生成修复项。
     entries: [user("u1", null, "hi"), null],
     opts: {},
-    expect: KIND.BAD_LINE
+    forbid: "bad-line"
   },
   {
     name: "bad-line 反例：全是合法条目 → 不许报",
     entries: [user("u1", null, "hi")],
     opts: {},
-    forbid: KIND.BAD_LINE
+    forbid: "bad-line"
   },
   {
     name: "broken-link：parentId 指向本文件没有的 id",
     // 真事故形状（2026-11-26 实测）：一条 assistant 的 parentId 指向从没落盘的 id，
     // leaf 往回走一步就停住，前端只渲染断点之后 9 轮，前面 4000 多条还在文件里却看不见。
-    entries: [user("u1", null, "hi"), asst("a1", "never-written-id", [{ type: "text", text: "ok" }])],
+    entries: [{...user("u1", null, "hi"), timestamp:"2026-01-01T00:00:00Z"}, {...asst("a1", "never-written-id", [{ type: "text", text: "ok" }]), timestamp:"2026-01-01T00:00:01Z"}],
     opts: {},
     expect: KIND.BROKEN_LINK
   },
@@ -94,10 +94,10 @@ const CASES = [
     expect: KIND.REPAIRABLE_COMPACTION
   },
   {
-    name: "broken-compaction 反例：负索引不得猜修复点 → 只报告",
+    name: "broken-compaction 反例：负索引不得猜修复点 → 不列出",
     entries: [user("u1", null, "hi"), { type: "compaction", id: "c1", parentId: "u1", firstKeptEntryId: "missing", firstKeptEntryIndex: -1 }],
     opts: {},
-    expect: KIND.BROKEN_COMPACTION
+    forbid: KIND.BROKEN_COMPACTION
   },
   {
     name: "compaction 反例：自身起点表示 retain-none → 合法",
@@ -153,13 +153,13 @@ const CASES = [
     name: "whitespace-only：全部文本块都是空白",
     entries: [user("u1", null, "hi"), asst("a1", "u1", [{ type: "text", text: "   " }]), user("u2", "a1", "继续")],
     opts: { keepTurns: 0 },
-    expect: KIND.WS_ONLY
+    forbid: "whitespace-only"
   },
   {
     name: "whitespace-only 反例：文本非空白 → 不许报",
     entries: [user("u1", null, "hi"), asst("a1", "u1", [{ type: "text", text: "有字" }]), user("u2", "a1", "继续")],
     opts: { keepTurns: 0 },
-    forbid: KIND.WS_ONLY
+    forbid: "whitespace-only"
   },
   {
     name: "老轮次的重复图：逐张都报 stale-image（摘掉比折叠更能腾上游配额）",
