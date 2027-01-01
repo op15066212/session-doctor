@@ -447,6 +447,10 @@ export function judgeEntries(entries, o, idx) {
   const { ids, entryById, lastEditIdx, lastSystem, deadCalls, imageFirstAt, compactionProtectedIds, compactionAnchors, cut } = idx;
   const out = [];
   const stateTypes = new Set(['goal-state', 'codemode-store', 'codemode-usage', 'pi-deck-goal-mode']);
+  // An interrupted tip may still be the in-memory parent of the next checkpoint.
+  // Preserve that edge after recovery too, including single-selection rescans.
+  const goalParents = new Set(entries.filter(e => e?.type === 'custom' &&
+    e.customType === 'goal-state').map(e => e.parentId));
   const snapshotCounts = new Map();
   for (let i = entries.length - 1; i >= 0; i -= 1) {
     const e = entries[i];
@@ -471,6 +475,8 @@ export function judgeEntries(entries, o, idx) {
     }
     const m = e.message ?? {};
 
+    if (emptyShell(e) && ['aborted', 'error'].includes(m.stopReason) &&
+        (i === entries.length - 1 || goalParents.has(e.id))) continue;
     if (emptyShell(e) && Number(m?.usage?.totalTokens ?? 0) === 0 && !compactionProtectedIds.has(e.id)) {
       out.push({ entry: i, block: null, kind: KIND.ZERO_TOKEN, bytes: 0, why: "空 content 且 0 token：失败的模型调用留下的空壳" });
       continue;

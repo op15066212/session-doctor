@@ -70,6 +70,25 @@ try {
   const after = readFileSync(file,'utf8');
   assert.equal(after, jsonl([header, first, missing, next, last, ...states.slice(1).map((s,i)=>i ? s : {...s,parentId:'last'})]));
   assert.equal((await scan()).anomalies.some(a => ['broken-link','stale-custom'].includes(a.kind)), false);
+  const state = { type: 'custom', customType: 'goal-state', id: 'goal', parentId: missing.id,
+    timestamp: stamp(3), data: { done: false } };
+  const suffix = [state, { ...next, parentId: state.id }, last];
+  const interrupted = jsonl([header, first, missing]);
+  writeFileSync(saved, interrupted); // snapshot predates the first goal checkpoint
+  writeFileSync(file, interrupted);
+  assert.equal((await scan()).anomalies.some(a => a.entry === 2), false, 'keep interrupted tip');
+  const damaged = jsonl([header, first, ...suffix]);
+  writeFileSync(file, damaged);
+  const result = await apply();
+  assert.equal(result.restoredParents, 1, JSON.stringify(result));
+  assert.equal(readFileSync(file, 'utf8'), jsonl([header, first, missing, ...suffix]));
+  assert.equal((await scan()).anomalies.some(a => a.entry === 2 || a.kind === 'broken-link'), false);
+  for (const changed of [{ ...state, customType: 'other' }, { ...state, timestamp: stamp(1) }]) {
+    const unsafe = jsonl([header, first, changed, ...suffix.slice(1)]);
+    writeFileSync(file, unsafe);
+    assert.equal((await apply()).backup, null);
+    assert.equal(readFileSync(file, 'utf8'), unsafe);
+  }
   console.log('PASS original interrupted parent restored; missing, foreign, cyclic and nonempty backups rejected');
 } finally {
   await server.close();

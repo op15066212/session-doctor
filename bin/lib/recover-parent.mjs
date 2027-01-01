@@ -10,8 +10,11 @@ const MAX_BYTES = 512 * 1024 * 1024;
 export async function recoverInterruptedParent(file, backupRoot, lines, entries, index) {
   const child = entries[index];
   const header = entries[0];
-  if (header?.type !== 'session' || !header.id || child?.type !== 'message' ||
-      child.message?.role !== 'user' || !child.id || !child.parentId) return null;
+  const supported = (child?.type === 'message' && child.message?.role === 'user') ||
+    (child?.type === 'custom' && child.customType === 'goal-state');
+  if (header?.type !== 'session' || !header.id || !supported ||
+      typeof child.id !== 'string' || !child.id ||
+      typeof child.parentId !== 'string' || !child.parentId) return null;
   const missing = child.parentId;
   const ids = new Map();
   for (const [position, entry] of entries.entries()) {
