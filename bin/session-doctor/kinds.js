@@ -51,7 +51,7 @@ export const ACTIONS = {
 
 /** 未知 kind 一律当 info：宁可少删，也不要按猜测去动数据。 */
 export function metaOf(kind) {
-	return KINDS[kind] || { label: String(kind), action: "info", tone: "info", why: "" };
+	return Object.hasOwn(KINDS, kind) ? KINDS[kind] : { label: String(kind), action: "info", tone: "info", why: "" };
 }
 
 export const actionOf = (kind) => metaOf(kind).action;
@@ -60,5 +60,5 @@ export const actionOf = (kind) => metaOf(kind).action;
 // relink 只有扫描给出可信候选时才可执行；kind 本身不足以证明可修。
 export function canExecute(a) {
 	const meta = metaOf(a?.kind);
-	return meta.action !== "info" && (a?.kind !== "broken-compaction" || (typeof a.repairCandidateId === "string" && a.repairCandidateId.length > 0));
+	return meta.action !== "info" && (a?.kind !== "broken-compaction" || (typeof a.repairCandidateId === "string" && a.repairCandidateId.trim().length > 0));
 }

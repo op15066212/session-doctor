@@ -71,7 +71,7 @@ export function setState(patch) {
 
 /** 勾选键：必须含文件下标。全局视图里同一个 entry 号在不同文件里是不同东西。 */
 export function pickKey(fileIdx, a) {
-	return fileIdx + "|" + a.entry + ":" + (a.block === null || a.block === undefined ? "e" : a.block);
+	return fileIdx + "|" + a.kind + "|" + a.entry + ":" + (a.block === null || a.block === undefined ? "e" : a.block);
 }
 
 /** 普通异常和大块候选共用一张清单。 */
@@ -126,7 +126,7 @@ export function fileTotals(f) {
 		// 否则卡片写「可删 1」而执行真删 250 条 —— 关于不可逆动作的假话。2026-12-11 统一口径。
 		const n = a.aggregate ? (a.count || 1) : 1;
 		anomalies += n;
-		bytes += a.bytes || 0;
+		if (canExecute(a)) bytes += a.bytes || 0;
 		const act = actionOf(a.kind);
 		if (act === "remove") removable += n;
 		else if (act === "fold") foldable += n;
@@ -153,7 +153,7 @@ export function picked(s = state) {
 	let n = 0, bytes = 0;
 	const scope = visibleAnomalies(s);
 	for (const a of scope) {
-		if (s.picks.has(pickKey(a.fileIdx, a))) {
+		if (canExecute(a) && s.picks.has(pickKey(a.fileIdx, a))) {
 			n += a.aggregate ? a.count : 1;
 			bytes += a.bytes || 0;
 		}
@@ -165,7 +165,7 @@ export function picked(s = state) {
 export function togglePick(fileIdx, anomaly, on) {
 	const next = new Set(state.picks);
 	const k = pickKey(fileIdx, anomaly);
-	if (on) next.add(k); else next.delete(k);
+	if (on && canExecute(anomaly)) next.add(k); else next.delete(k);
 	setState({ picks: next });
 }
 
@@ -182,7 +182,7 @@ export function pickKinds(actions) {
 		? state.files.map((f, fi) => [f, fi])
 		: (state.files[state.cur] ? [[state.files[state.cur], state.cur]] : []);
 	for (const [f, fi] of scope) {
-		for (const a of listOf(f)) if (actions.includes(actionOf(a.kind))) next.add(pickKey(fi, a));
+		for (const a of listOf(f)) if (canExecute(a) && actions.includes(actionOf(a.kind))) next.add(pickKey(fi, a));
 	}
 	setState({ picks: next });
 }
@@ -197,6 +197,7 @@ export function kindGroups(s = state) {
 	for (const [f, fi] of scope) {
 		for (const a of listOf(f) || []) {
 			const n = a.aggregate ? a.count : 1;
+			if (!canExecute(a)) continue;
 			let g = map.get(a.kind);
 			if (!g) { g = { kind: a.kind, count: 0, picked: 0 }; map.set(a.kind, g); }
 			g.count += n;
@@ -251,11 +252,11 @@ export function toggleActions(acts) {
 	setState({ picks: next });
 }
 
-/** 全选 / 全不选（当前视图，包含所有异常类型，含只报告项）。 */
+/** 全选 / 全不选（当前视图，仅包含可执行项）。 */
 export function toggleAll() {
 	// 用 visibleAnomalies 而不是 listOf：界面渲染的是 visibleAnomalies（含跨档聚合行），
 	// 两边不同源就会出现「全选点了却没勾上」（2026-12-11 用户实测：已勾选 0、可折 2159）。
-	const want = visibleAnomalies(state);
+	const want = visibleAnomalies(state).filter(canExecute);
 	if (!want.length) return;
 	const all = want.every((a) => state.picks.has(pickKey(a.fileIdx, a)));
 	const next = new Set(state.picks);

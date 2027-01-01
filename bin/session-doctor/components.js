@@ -10,7 +10,7 @@ import { useRef, useMemo, useLayoutEffect, useEffect, useState } from "./vendor/
 import htm from "./vendor/htm.mjs";
 import { Virtualizer, elementScroll, observeElementRect, observeElementOffset } from "./vendor/virtual-core/index.js";
 import { ALL, PHASE, totals, fileTotals, picked, visibleAnomalies, pickKey, kindGroups, actionGroups } from "./store.js";
-import { metaOf } from "./kinds.js";
+import { canExecute, metaOf } from "./kinds.js";
 import { fmtMB, fmtBytes, shortName, shortProject } from "./format.js";
 
 const html = htm.bind(h);
@@ -189,8 +189,8 @@ export function Toolbar({ state, onToggleAll, onToggleActions, onToggleKind, onA
 	const scopeTitle = one && f ? "只勾选这个文件（" + shortName(f.name, 22) + "）" : "勾选所有文件";
 	const groups = kindGroups(state);
 	const acts = actionGroups(state);
-	// 全选数量与明细共用当前作用域，包含只报告异常。
-	const anomalies = visibleAnomalies(state);
+	// 全选数量与明细共用当前作用域，仅计算可执行项。
+	const anomalies = visibleAnomalies(state).filter(canExecute);
 	const allCount = anomalies.reduce((n, a) => n + (a.aggregate ? a.count : 1), 0);
 	const allPicked = anomalies.reduce((n, a) => n + (state.picks.has(pickKey(a.fileIdx, a)) ? (a.aggregate ? a.count : 1) : 0), 0);
 	const allFull = allCount > 0 && allPicked >= allCount;
@@ -205,7 +205,7 @@ export function Toolbar({ state, onToggleAll, onToggleActions, onToggleKind, onA
 					<input id="pickAll" type="checkbox" checked=${allFull} disabled=${busy || !allCount}
 						ref=${(el) => { if (el) el.indeterminate = allPicked > 0 && !allFull; }}
 						onChange=${() => onToggleAll()} />
-					<span class="klabel">全选</span>
+					<span class="klabel">全选可执行项</span>
 					<span class="kcnt">${allPicked ? allPicked + "/" : ""}${allCount}</span>
 				</label>
 				${acts.map((a) => html`<label class=${"kindbox tone-" + a.tone} title=${a.title + "（" + scope + "）"}>
@@ -343,16 +343,17 @@ const items = virtualizer.getVirtualItems().filter((vi) => vi.index >= 0 && vi.i
 					${items.map((vi) => {
 						const a = flat[vi.index];
 						const meta = metaOf(a.kind);
-						const checked = state.picks.has(pickKey(a.fileIdx, a));
+						const executable = canExecute(a);
+						const checked = executable && state.picks.has(pickKey(a.fileIdx, a));
 						return html`
 							<div class=${"row" + (wide ? " wide" : "")} key=${vi.key}>
-								<input type="checkbox" checked=${checked} disabled=${meta.action === "info"}
+								<input type="checkbox" checked=${checked} disabled=${!executable}
 									onChange=${(e) => onToggle(a, e.currentTarget.checked)} />
 								<span class=${"tag " + meta.tone} title=${a.kind}>${meta.label}</span>
 								<span class="bytes">${a.aggregate ? "×" + a.count : fmtBytes(a.bytes)}</span>
 								${wide ? html`<span class="file" title=${a.fileName || "全部会话"}>${a.fileName ? shortName(a.fileName, 18) : "全部会话"}</span>` : null}
 								<span class="why" title=${a.why || meta.why}>
-									${a.why || meta.why}
+									${executable ? "" : "仅提示，保留原文 · "}${a.why || meta.why}
 									${a.preview ? html` <small>${a.preview}</small>` : null}
 								</span>
 							</div>`;

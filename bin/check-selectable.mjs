@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import {ALL, setState, getState, pickKey, picked, groupPicks, kindGroups, toggleAll, toggleActions, toggleKind, togglePick, pickKinds, unavailablePicks} from './session-doctor/store.js';
+import {canExecute} from './session-doctor/kinds.js';
+
+const blank = {kind:'whitespace-only',entry:0,block:null,bytes:0};
+const missing = {...blank,kind:'broken-compaction',entry:1};
+const link = {...missing,entry:2,repairCandidateId:'verified'};
+const good = {...blank,kind:'zero-token',bytes:42};
+const files = Array.from({length:4},(_,i)=>({name:'f'+i,anomalies:[blank]}));
+setState({files,cur:ALL,picks:new Set()});
+toggleAll();
+assert.equal(getState().picks.size,0,'four reports cannot be selected');
+for(const row of [blank,missing,{...blank,kind:'future'},{...blank,kind:'constructor'}]){
+ assert.equal(canExecute(row),false);
+ togglePick(0,row,true);
+ assert.equal(getState().picks.size,0);
+}
+setState({files:[{name:'mixed',anomalies:[blank,good,missing,link]},...files]});
+assert.notEqual(pickKey(0,good),pickKey(0,blank));
+toggleAll();
+assert.deepEqual(picked(),{n:2,bytes:42});
+assert.equal(groupPicks()[0].entries.length,2);
+assert.equal(unavailablePicks().length,0);
+assert.deepEqual(kindGroups().map(g=>[g.kind,g.count,g.full]).sort(),[['broken-compaction',1,true],['zero-token',1,true]]);
+toggleAll();
+assert.equal(picked().n,0);
+pickKinds(['info','relink']);
+assert.equal(getState().picks.size,1);
+toggleKind('broken-compaction');
+assert.equal(picked().n,0);
+toggleActions(['info','relink']);
+assert.equal(picked().n,1);
+setState({cur:1});
+toggleAll();
+assert.equal(picked().n,0);
+setState({cur:0});
+assert.equal(picked().n,1);
+setState({picks:new Set([pickKey(0,blank),pickKey(0,missing)])});
+assert.equal(picked().n,0);
+assert.deepEqual(groupPicks(),[]);
+assert.equal(unavailablePicks().length,2);
+console.log('PASS report-only, mixed, stale and scoped selections');
