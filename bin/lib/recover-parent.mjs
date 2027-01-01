@@ -1,17 +1,36 @@
 import { lstatSync, readdirSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { sessionLines } from './session-fix.mjs';
+import { createHash } from 'node:crypto';
+import { deadCallShell, sessionLines } from './session-fix.mjs';
 
 const MAX_BYTES = 512 * 1024 * 1024;
 
-// Only recover a verbatim empty interrupted assistant from this session's own
-// snapshots. It can separate two user turns without inventing a reply.
-export async function recoverInterruptedParent(file, backupRoot, lines, entries, index) {
+// A checkpoint alone proves no call. Require one matching result on this branch.
+function confirmedCall(entries, index, hit) {
+  const child = entries[index];
+  if (child.type !== 'custom' || child.customType !== 'codemode-store' ||
+      hit.message?.stopReason !== 'toolUse' || !deadCallShell(hit) ||
+      hit.message.content.length !== 1 || entries[index-1]?.id !== hit.parentId) return false;
+  const call = hit.message.content[0];
+  if (!call.id || call.name !== 'codemode') return false;
+  let result;
+  for (const e of entries) {
+    const m = e?.message;
+    if (Array.isArray(m?.content) && m.content.some(b=>b?.type === 'toolCall' && b.id === call.id)) return false;
+    if (m?.role !== 'toolResult' || m.toolCallId !== call.id) continue;
+    if (result || e.type !== 'message' || m.toolName !== call.name || e.parentId !== child.id ||
+        !(Date.parse(e.timestamp) >= Date.parse(child.timestamp))) return false;
+    result = e;
+  }
+  return !!result && entries[index+1] === result;
+}
+
+export async function originalParent(file, backupRoot, entries, index) {
   const child = entries[index];
   const header = entries[0];
   const supported = (child?.type === 'message' && child.message?.role === 'user') ||
-    (child?.type === 'custom' && child.customType === 'goal-state');
+    (child?.type === 'custom' && ['goal-state','codemode-store'].includes(child.customType));
   if (header?.type !== 'session' || !header.id || !supported ||
       typeof child.id !== 'string' || !child.id ||
       typeof child.parentId !== 'string' || !child.parentId) return null;
@@ -48,7 +67,7 @@ export async function recoverInterruptedParent(file, backupRoot, lines, entries,
     try { s = lstatSync(candidate); } catch { continue; }
     if (!s.isFile() || s.isSymbolicLink()) continue;
     used += s.size;
-    if (used > MAX_BYTES) break;
+    if (used > MAX_BYTES) return null;
     let first = true, hit, prev, found = false;
     try {
       for await (const line of sessionLines(candidate, s.size)) {
@@ -64,13 +83,14 @@ export async function recoverInterruptedParent(file, backupRoot, lines, entries,
         prev = line;
         found = true;
       }
-    } catch { continue; }
+    } catch { return null; }
     if (!found) continue;
     const m = hit.message;
     const ancestor = ids.get(hit.parentId);
+    const tool = confirmedCall(entries, index, hit);
+    const empty = child.customType !== 'codemode-store' && ['aborted','error'].includes(m?.stopReason) && Array.isArray(m.content) && !m.content.length;
     if (hit.type !== 'message' || m?.role !== 'assistant' ||
-        !['aborted', 'error'].includes(m.stopReason) ||
-        !Array.isArray(m.content) || m.content.length !== 0 ||
+        (!empty && !tool) ||
         ['content', 'text', 'role'].some(k => k in hit) || 'text' in m ||
         !(ancestor > 0 && ancestor < index) ||
         !(Date.parse(entries[ancestor].timestamp) <= Date.parse(hit.timestamp)
@@ -83,8 +103,7 @@ export async function recoverInterruptedParent(file, backupRoot, lines, entries,
       id = entries[ids.get(id)].parentId;
     }
     if (recovered && recovered.line !== prev) return null;
-    recovered = { line: prev, index };
+    recovered = { line: prev, tool, id: createHash('sha256').update(prev).digest('hex') };
   }
-  if (!recovered) return null;
-  return [...lines.slice(0, index), recovered.line, ...lines.slice(index)];
+  return recovered ?? null;
 }

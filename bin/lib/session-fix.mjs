@@ -242,8 +242,18 @@ export function buildIndexes(entries, o, tail = []) {
     const m = e?.message;
     if (m?.role === 'toolResult' && typeof m.toolCallId === 'string') resultIds.add(m.toolCallId);
   }
+  // The last tool-use turn may still be running even after custom state was appended.
+  const pending = new Set();
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const m = entries[i]?.message;
+    if (m?.role === 'user') break;
+    if (m?.role !== 'assistant') continue;
+    if (m.stopReason === 'toolUse' && Array.isArray(m.content))
+      for (const b of m.content) if (b?.type === 'toolCall') pending.add(b.id);
+    break;
+  }
   const deadCalls = new Set();
-  for (const id of callIds) if (!resultIds.has(id)) deadCalls.add(id);
+  for (const id of callIds) if (!resultIds.has(id) && !pending.has(id)) deadCalls.add(id);
 
   // 每张图首次出现的 (entry, block)。预先算好，判定时只读。
   //
@@ -407,39 +417,6 @@ export function supersededSummaries(entries) {
   }
   return safe;
 }
-function safePredecessor(entries, parentOf) {
-  const order = [];
-  for (let i = 0; i < entries.length; i += 1) {
-    const e = entries[i];
-    if (e && typeof e.id === "string" && typeof e.timestamp === "string") order.push({ e, i });
-  }
-  order.sort((a, b) => (a.e.timestamp < b.e.timestamp ? -1 : a.e.timestamp > b.e.timestamp ? 1 : a.i - b.i));
-  const posOf = new Map(order.map((x, k) => [x.e.id, k]));
-
-  const isSelfOrAncestor = (candId, nodeId) => {
-    const seen = new Set();
-    for (let cur = candId; cur; cur = parentOf.get(cur)) {
-      if (cur === nodeId || seen.has(cur)) return true;
-      seen.add(cur);
-    }
-    return false;
-  };
-
-  return e => {
-    const k = posOf.get(e.id);
-    let next = null;
-    if (k !== undefined) {
-      for (let j = k - 1; j >= 0; j -= 1) {
-        const cand = order[j].e.id;
-        if (cand === e.id) continue;
-        if (isSelfOrAncestor(cand, e.id)) continue;
-        next = cand; break;
-      }
-    }
-    return next;
-  };
-}
-
 export function inspectAnomalies(entries, opts = {}) {
   const o = { ...DEFAULTS, ...opts };
   const end = cutoffIndex(entries, o.keepTurns);
@@ -595,16 +572,13 @@ export function judgeEntries(entries, o, idx) {
       }
     }
   }
-  // 有断链时才建立时间索引，扫描与执行共用安全前序规则。
-  let predecessor;
+  // Missing references are leads only. The server checks original backup records.
   for (let i = 0; i < entries.length; i += 1) {
     const e = entries[i];
     if (!e || typeof e.id !== "string") continue;
     const p = e.parentId;
     if (typeof p !== "string" || !p) continue;
     if (ids.has(p) || e.type === "compaction" || typeof e.timestamp !== "string") continue;
-    predecessor ??= safePredecessor(entries, new Map(entries.map(row => [row?.id, row?.parentId])));
-    if (!predecessor(e)) continue;
     out.push({
       entry: i, block: null, kind: KIND.BROKEN_LINK, bytes: 0,
       why: "父指针指向的条目不在本文件里（链在这里断，断点之后的全看不见）",
@@ -869,8 +843,7 @@ export function verify(before, after, expect = {}) {
     // 原链尾被删掉时链尾必然前移（删的就是最后一条），那不是损坏：user / assistant 条数已另判。
     ["链尾顺序不变", after.last === before.last || !after.idSet.has(before.last), before.last + " → " + after.last],
     ['user 条数不变', after.users === before.users, before.users + ' → ' + after.users],
-    ["assistant 减少量 == 语义删除数", before.asst - after.asst === (expect.asstRemoved ?? 0), (before.asst - after.asst) + " vs " + (expect.asstRemoved ?? 0)],
-    ["assistant 条数只减不增", after.asst <= before.asst, before.asst + " → " + after.asst],
+    ["assistant 数量与删除和原样恢复一致", before.asst - (expect.asstRemoved ?? 0) + (expect.restoredCalls ?? 0) === after.asst, before.asst + " → " + after.asst],
     // 新增两条（2026-11-25 移植时补的）：清理不能把会话改成另一个坏形状。
     // 连续两条 user 会让 API 400；不可达条目等于从主链上掉出去，界面上再也看不到。
     // 「无相邻 user」同样按「不新增」判（2026-11-26 第三次同型）。
@@ -983,10 +956,7 @@ export function applyClean(lines, entries, chosen) {
     protected: want.size - allowed.size, replacementsCleaned };
 }
 
-/** 接链：不删任何字节，只把悬空条目的 parentId 指回「时间上紧邻的前一条」。
- *  选父规则：按 timestamp 排序，从它前一条往回找第一条既不是它自己、也不是它后代的条目（防成环）。
- *  找不到就跳过 —— 宁可不修，也不凭空造一个父。
- *  2026-11-26 的真实案例：b328427f 从未落盘，c8124b80 悬空；接回 22c856c8 后分支长 523 → 5703。 */
+/** 只在这里修复压缩起点。普通断链必须从原备份恢复。 */
 export function applyRelink(lines, entries, chosen) {
   const picked = chosen.filter((a) => RELINKABLE.includes(a.kind));
   const compactionCandidates = new Map(picked.filter((a) => (a.kind === KIND.REPAIRABLE_COMPACTION || a.kind === KIND.BROKEN_COMPACTION) && typeof a.repairCandidateId === "string").map((a) => [entries[a.entry]?.id, a.repairCandidateId]));
@@ -996,7 +966,6 @@ export function applyRelink(lines, entries, chosen) {
   for (const e of entries) if (e && typeof e.id === "string") ids.add(e.id);
   const parentOf = new Map();
   for (const e of entries) if (e?.id) parentOf.set(e.id, typeof e.parentId === "string" ? e.parentId : null);
-  const predecessor = picked.some(a => a.kind === KIND.BROKEN_LINK) ? safePredecessor(entries, parentOf) : () => null;
   const want = new Set();
   for (const a of picked) {
     const e = byIndex.get(a.entry);
@@ -1036,16 +1005,9 @@ export function applyRelink(lines, entries, chosen) {
     }
     const p = e.parentId;
     if (typeof p !== "string" || !p || ids.has(p)) { out.push(line); continue; }
-    const next = predecessor(e);
-    if (!next) {
-      skipped += 1;
-      skipReasons.push({ entry: entries.findIndex((x) => x?.id === e.id), kind: KIND.BROKEN_LINK, reason: "没有安全的时间前序父条目，未猜测接链" });
-      out.push(line);
-      continue;
-    }
-    e.parentId = next;
-    relinked += 1;
-    out.push(JSON.stringify(e));
+    skipped++;
+    skipReasons.push({entry: entries.findIndex(x => x?.id === e.id), kind: KIND.BROKEN_LINK, reason: "缺少原备份，未猜测接链"});
+    out.push(line);
   }
   return { lines: out, relinked, skipped, compactionRelinkIds, skipReasons };
 }
@@ -1248,7 +1210,7 @@ const callFields = new Set(['type', 'id', 'name', 'arguments', 'thoughtSignature
 // 保留每条记录，不按 id 去重。覆盖层不能替原文作证，原文也不能替覆盖层作证。
 const emptyShell = e => e?.type === 'message' && e.message?.role === 'assistant' &&
   Array.isArray(e.message.content) && !e.message.content.length && !('text' in e.message) && !('text' in e) && !('content' in e);
-const deadCallShell = e => e?.type === 'message' && e.message?.role === 'assistant' &&
+export const deadCallShell = e => e?.type === 'message' && e.message?.role === 'assistant' &&
   !('text' in e.message) && !('text' in e) && !('content' in e) && Array.isArray(e.message.content) && e.message.content.length > 0 &&
   e.message.content.every(b => b?.type === 'toolCall' && disposableBlock(b));
 

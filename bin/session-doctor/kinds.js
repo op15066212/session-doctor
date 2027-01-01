@@ -28,7 +28,7 @@ export const KINDS = {
 	"stale-custom": { label: "旧状态", action: "remove", tone: "rem", why: "保留每类最近 3 条快照、恢复起点和受保护消息需要的连接点" },
 	'old-summary': { label: '旧摘要', action: 'fold', tone: 'fold', why: '所有分支均已有更新摘要，只缩短旧摘要' },
 	"big-toolcall":        { label: "长参数",   action: "fold",   tone: "fold", why: "老轮次的超长工具参数" },
-	"broken-link":         { label: "断链",     action: "relink", tone: "rel",  why: "父指针指向的条目不在文件里：接回时间上紧邻的前一条，一个字节不删" },
+	"broken-link":         { label: "断链",     action: "relink", tone: "rel",  why: "从同一会话备份原样恢复已核验的父条目" },
 	"broken-compaction":   { label: "压缩起点断链", action: "relink", tone: "rel",  why: "firstKeptEntryId 不在 compaction 父链；仅有可验证候选时修复" },
 	"repairable-compaction": { label: "压缩起点可修", action: "relink", tone: "rel", why: "旧版 firstKeptEntryIndex 唯一指向父链条目，可安全恢复保留起点" },
 	"thinking-signature":  { label: "思考签名", action: "clean",  tone: "clean", why: "思考块的 API 签名（openai-completions 忽略；anthropic 必需，别清错协议）" },
@@ -60,5 +60,6 @@ export const actionOf = (kind) => metaOf(kind).action;
 // relink 只有扫描给出可信候选时才可执行；kind 本身不足以证明可修。
 export function canExecute(a) {
 	const meta = metaOf(a?.kind);
+	if (a?.kind === "broken-link") return !a.aggregate && typeof a.repairCandidateId === "string" && !!a.repairCandidateId.trim();
 	return meta.action !== "info" && (!["broken-compaction", "repairable-compaction"].includes(a?.kind) || a?.aggregate === true || (typeof a.repairCandidateId === "string" && a.repairCandidateId.trim().length > 0));
 }

@@ -44,10 +44,7 @@ try {
     jsonl([header, first, { ...missing, parentId: 'next' }, next, last]),
     jsonl([header, first, { ...missing, message: { ...missing.message, content: [{ type: 'text', text: 'unrelated' }] } }, next, last])]) {
     if (unsafe !== null) writeFileSync(saved, unsafe);
-    const result = await apply();
-    assert.equal(result.partial, true, JSON.stringify(result));
-    assert.equal(result.relinked ?? 0, 0);
-    assert.equal(result.backup, null);
+    assert.equal((await scan()).anomalies.some(a => a.kind === "broken-link"), false);
     assert.equal(readFileSync(file, 'utf8'), broken);
   }
   writeFileSync(saved, full);
@@ -86,9 +83,40 @@ try {
   for (const changed of [{ ...state, customType: 'other' }, { ...state, timestamp: stamp(1) }]) {
     const unsafe = jsonl([header, first, changed, ...suffix.slice(1)]);
     writeFileSync(file, unsafe);
-    assert.equal((await apply()).backup, null);
+    assert.equal((await scan()).anomalies.some(a => a.kind === "broken-link"), false);
     assert.equal(readFileSync(file, 'utf8'), unsafe);
   }
+  // A pending invocation can be followed by a state checkpoint before its result.
+  const call = msg('invoke','first',2,'assistant',[{type:'toolCall',id:'unique',name:'codemode',arguments:{}}],{stopReason:'toolUse'});
+  const checkpoint = {...state,customType:'codemode-store',parentId:call.id};
+  const reply = msg('reply',checkpoint.id,4,'toolResult',[],{toolName:'codemode',toolCallId:'unique'});
+  const live = [header,first,call];
+  for (const rows of [live,[...live,checkpoint]]) {
+    writeFileSync(file,jsonl(rows));
+    assert.deepEqual((await scan()).anomalies,[]);
+  }
+  writeFileSync(saved,jsonl(live));
+  for (const rows of [[checkpoint], [checkpoint,{...reply,parentId:'first'}],
+    [checkpoint,reply,{...reply,id:'again'}], [checkpoint,{...reply,message:{...reply.message,toolCallId:'other'}}]]) {
+    writeFileSync(file,jsonl([header,first,...rows]));
+    assert.deepEqual((await scan()).anomalies,[]);
+  }
+  const lost = jsonl([header,first,checkpoint,reply]);
+  writeFileSync(file,lost);
+  const picks = (await scan()).anomalies;
+  assert.equal(picks.length,1);
+  assert.equal(picks[0].kind,'broken-link');
+  writeFileSync(saved,jsonl([header,first]));
+  assert.deepEqual((await scan()).anomalies,[]);
+  const stale = await (await fetch(base+'apply',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({path:file,entries:picks,keepTurns:0})})).json();
+  assert.equal(stale.stale,true);
+  assert.equal(readFileSync(file,'utf8'),lost);
+  writeFileSync(saved,jsonl(live));
+  const restored = await apply();
+  assert.equal(restored.restoredParents,1,JSON.stringify(restored));
+  assert.equal(readFileSync(file,'utf8'),jsonl([...live,checkpoint,reply]));
+  assert.deepEqual((await scan()).anomalies,[]);
   console.log('PASS original interrupted parent restored; missing, foreign, cyclic and nonempty backups rejected');
 } finally {
   await server.close();

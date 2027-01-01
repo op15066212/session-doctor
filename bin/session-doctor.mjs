@@ -36,7 +36,7 @@ import { Worker, isMainThread, parentPort, workerData } from "node:worker_thread
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
 import { answerSet } from './lib/three-layer.mjs';
-import { recoverInterruptedParent } from "./lib/recover-parent.mjs";
+import { originalParent } from "./lib/recover-parent.mjs";
 import { supersededSummaries, readSession, sessionLines, parseEntries, cutoffIndex, findAnomalies, applyChosen, applyStripBlocks, assertMessageBodiesPreserved, strictFileLines, applyFold, FOLDABLE, STRIPPABLE, measure, verify, writeWithBackup, CLEANABLE, DEFAULTS, applyRelink, applyClean, sessionFileRevision, assertSessionRevision } from "./lib/session-fix.mjs";
 
 // Packaged Electron has no application-script argument; Node and electron <app> do.
@@ -193,12 +193,23 @@ async function inspectSessionFile(path, revision) {
 	return { entries, snapshot: hash.digest("hex") };
 }
 
-async function scanOne(f, keepTurns, revision) {
+async function verifiedRepairs(file, backupRoot, entries, candidates) {
+	const verified = [];
+	for (const a of candidates) {
+		if (a.kind !== "broken-link") { verified.push(a); continue; }
+		const proof = await originalParent(file, backupRoot, entries, a.entry);
+		if (proof) verified.push({ ...a, repairCandidateId: proof.id, why: "从同一会话备份原样恢复已核验的父条目" });
+	}
+	return verified;
+}
+
+async function scanOne(f, keepTurns, revision, backupRoot) {
 		const { entries, snapshot } = await inspectSessionFile(f.path, revision);
 		// A malformed file cannot pass the pre-write integrity check.
 		const scannable = !entries.includes(null);
 		const candidates = scannable ? findAnomalies(entries, { keepTurns }) : [];
-		const raw = candidates.map(a => withCandidateId(a, entries));
+		const repairs = await verifiedRepairs(f.path, backupRoot, entries, candidates);
+		const raw = repairs.map(a => withCandidateId(a, entries));
 		/**
 		 * 同类超过 SAME_KIND_CAP 条就折叠成**一条聚合项**。
 		 *
@@ -214,7 +225,7 @@ async function scanOne(f, keepTurns, revision) {
 		}
 		const anomalies = [];
 		for (const [kind, list] of grouped) {
-			if (list.length <= SAME_KIND_CAP) { anomalies.push(...list); continue; }
+			if (kind === "broken-link" || list.length <= SAME_KIND_CAP) { anomalies.push(...list); continue; }
 			anomalies.push({
 				entry: -1, block: null, kind, count: list.length,
 				bytes: list.reduce((n, a) => n + a.bytes, 0),
@@ -239,7 +250,7 @@ async function scanOne(f, keepTurns, revision) {
 			.map((a) => ({ ...withCandidateId(a, entries), group: groupOf(a.kind) })),
 			saveBytes: anomalies.reduce((n, a) => n + a.bytes, 0),
 		};
-		return result;
+		return { body: JSON.stringify(result), dependsOnBackups: candidates.some(a => a.kind === "broken-link") };
 }
 
 // A failed file must not take down the app or hide the other results.
@@ -287,7 +298,7 @@ function scanResponse(files, keepTurns) {
 	const request = { stamp };
 	activeScan = request;
 	request.body = scanAll(inputs, keepTurns).then(result => {
-		if (!Object.keys(result.deferred).length && result.bytes <= SCAN_CACHE_BYTES) latestScan = request;
+		if (!result.dependsOnBackups && !Object.keys(result.deferred).length && result.bytes <= SCAN_CACHE_BYTES) latestScan = request;
 		return result;
 	}).finally(() => { activeScan = undefined; });
 	return request.body;
@@ -295,27 +306,28 @@ function scanResponse(files, keepTurns) {
 async function scanAll(inputs, keepTurns) {
 	const rows = [], deferred = {};
 	const note = reason => { deferred[reason] = (deferred[reason] ?? 0) + 1; };
-	let bytes = 2;
+	let bytes = 2, dependsOnBackups = false;
 	for (const {file, revision} of inputs) {
 		if (!revision) { note("changed"); continue; }
 		const key = revision.key + ":" + keepTurns;
 		let row = SCAN_CACHE.get(file.path);
 		if (row?.key !== key) {
-			const result = await runDoctorWorker({ kind: "scan", file, keepTurns, revision })
+			const result = await runDoctorWorker({ kind: "scan", file, keepTurns, revision, backupRoot: BACKUP_ROOT })
 				.catch(() => ({ reason: "worker" }));
 			if (!result.body) { note(result.reason); continue; }
 			row = { key, body: result.body, bytes: Buffer.byteLength(result.body) };
-			if (row.bytes <= SCAN_CACHE_BYTES) rememberScan(file.path, row);
+			if (result.dependsOnBackups) dependsOnBackups = true;
+			else if (row.bytes <= SCAN_CACHE_BYTES) rememberScan(file.path, row);
 		}
 		bytes += row.bytes + 1;
 		rows.push(row.body);
 	}
-	return { rows, bytes, deferred };
+	return { rows, bytes, deferred, dependsOnBackups };
 }
 if (!isMainThread && workerData?.kind === "scan") {
 	const {file, keepTurns, revision} = workerData;
 	try {
-		parentPort.postMessage({ body: JSON.stringify(await scanOne(file, keepTurns, revision)) });
+		parentPort.postMessage(await scanOne(file, keepTurns, revision, workerData.backupRoot));
 	} catch (error) {
 		parentPort.postMessage({ reason: ["SESSION_CHANGED", "ENOENT"].includes(error.code) ? "changed" : "worker" });
 	}
@@ -430,8 +442,8 @@ async function repairOne(body, sessionsRoot, backupRoot, json) {
 	// 判定只能有一处。这里复用的是同一个 findAnomalies。
 	const entriesIn = Array.isArray(body.entries) ? body.entries : [];
 	const aggKinds = new Set(entriesIn.filter((a) => a.aggregate).map((a) => a.kind));
-	const strict = findAnomalies(entries, { keepTurns });
-	const loose = findAnomalies(entries, { minBytes: 2048, keepTurns });
+	const strict = await verifiedRepairs(target, backupRoot, entries, findAnomalies(entries, { keepTurns }));
+	const loose = findAnomalies(entries, { minBytes: 2048, keepTurns }).filter(a => a.kind !== "broken-link");
 	const expanded = strict.filter(a => aggKinds.has(a.kind));
 	const seen = new Set();
 	const currentAnomalies = [];
@@ -449,7 +461,7 @@ async function repairOne(body, sessionsRoot, backupRoot, json) {
 	}
 	const resolved = [];
 	for (const item of entriesIn) {
-		if (item.aggregate) {
+		if (item.aggregate && item.kind !== "broken-link") {
 			const group = expanded.filter(a => a.kind === item.kind);
 			if (group.length <= SAME_KIND_CAP || item.anomalyId !== groupId(group, entries)) {
 				json(200, { ok: false, stale: true, reason: '整组成员已变化，未写盘，请重新扫描后再选择' });
@@ -460,7 +472,7 @@ async function repairOne(body, sessionsRoot, backupRoot, json) {
 		}
 		let hit = currentById.get(item.anomalyId);
 		if (item.sig && hit?.sig !== item.sig) hit = bySig.get(item.sig);
-		if (!hit || hit.kind !== item.kind || (item.repairCandidateId && item.repairCandidateId !== hit.repairCandidateId)) {
+		if (!hit || hit.kind !== item.kind || (hit.kind === "broken-link" && (!item.repairCandidateId || item.aggregate)) || (item.repairCandidateId && item.repairCandidateId !== hit.repairCandidateId)) {
 			json(200, { ok: false, stale: true, reason: "选择项已变化或超出当前扫描范围，未写盘，请重新扫描" });
 			return;
 		}
@@ -492,7 +504,7 @@ json(200, { ok: true, folded: 0, removed: 0, partial: false, note: "这一类已
 	// Recover after index-based folding/removal; chosen indices describe the original
 	// selection, while the child in the output is found by its original ID.
 	let afterFold = [...rm.lines, ...skippedLines];
-	let restoredParents = 0;
+	let restoredParents = 0, restoredCalls = 0;
 	const handled = new Set();
 	for (const pick of broken) {
 		const childId = entries[pick.entry]?.id;
@@ -501,9 +513,10 @@ json(200, { ok: true, folded: 0, removed: 0, partial: false, note: "这一类已
 		const parsed = parseEntries(afterFold, parseLine);
 		const position = parsed.findIndex(e => e?.id === childId);
 		const restored = position >= 0 && position < afterFold.length - skippedLines.length
-			? await recoverInterruptedParent(target, backupRoot, afterFold, parsed, position) : null;
-		if (restored) {
-			afterFold = restored;
+			? await originalParent(target, backupRoot, parsed, position) : null;
+		if (restored && restored.id === pick.repairCandidateId) {
+			afterFold.splice(position, 0, restored.line);
+			if (restored.tool) restoredCalls++;
 			restoredParents += 1;
 		} else {
 			rl.skipped += 1;
@@ -513,7 +526,7 @@ json(200, { ok: true, folded: 0, removed: 0, partial: false, note: "这一类已
 	rl.relinked += restoredParents;
 	const after = measureLines(afterFold.slice(0, afterFold.length - skippedLines.length));
 	const expected = {
-		relinked: rl.relinked, compactionRelinkIds: rl.compactionRelinkIds,
+		relinked: rl.relinked, restoredCalls, compactionRelinkIds: rl.compactionRelinkIds,
 		cleaned: cl.cleaned, cleanIds, usersMerged: rm.usersMerged,
 		asstRemoved: rm.asstRemoved, editsRevoked: rm.editsRevoked, thinkRemoved: rm.thinkRemoved,
 		foldsImages: chosen.some(a => a.kind === "image-overflow"), maxImages: DEFAULTS.maxImages,

@@ -49,7 +49,7 @@ const row = (id,parentId,timestamp)=>({id,parentId,timestamp,type:'message',mess
 const first=row('first','lost','2026-01-01T00:00:00Z');
 const later=row('next','first','2026-01-01T00:00:01Z');
 const hits=rows=>findAnomalies(rows,{keepTurns:0}).map(a=>a.kind);
-assert.deepEqual(hits([first,later]),[]);
-assert.deepEqual(hits([later,first]),[]);
-assert.deepEqual(hits([first,{...later,parentId:'lost'}]),['broken-link']);
-assert.deepEqual(hits([first,{type:'compaction',id:'c',parentId:'first',firstKeptEntryId:'lost'}]),[]);
+assert.deepEqual(hits([first,later]),["broken-link"]);
+assert.deepEqual(hits([later,first]),["broken-link"]);
+assert.deepEqual(hits([first,{...later,parentId:'lost'}]),['broken-link','broken-link']);
+assert.deepEqual(hits([first,{type:'compaction',id:'c',parentId:'first',firstKeptEntryId:'lost'}]),["broken-link"]);

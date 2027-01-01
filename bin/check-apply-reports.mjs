@@ -22,7 +22,7 @@ const noCandidateCompaction = { kind: "broken-compaction", repairCandidateId: nu
 const ordinaryBrokenLink = { kind: "broken-link" };
 const candidateCompaction = { kind: "broken-compaction", repairCandidateId: "parent" };
 ok("无候选压缩断链不可执行", !canExecute(noCandidateCompaction));
-ok("普通断链仍可执行", canExecute(ordinaryBrokenLink));
+ok("普通断链需要原备份凭证", !canExecute(ordinaryBrokenLink) && canExecute({...ordinaryBrokenLink,repairCandidateId:"proof"}));
 ok("有候选压缩断链可执行", canExecute(candidateCompaction));
 
 const T = "2026-11-26T01:00:00.000Z";
