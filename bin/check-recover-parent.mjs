@@ -117,6 +117,29 @@ try {
   assert.equal(restored.restoredParents,1,JSON.stringify(restored));
   assert.equal(readFileSync(file,'utf8'),jsonl([...live,checkpoint,reply]));
   assert.deepEqual((await scan()).anomalies,[]);
+  // A previous bulk cleanup may already have removed the checkpoint.
+  const direct = {...reply,parentId:call.id};
+  writeFileSync(file,jsonl([header,first,direct]));
+  assert.equal((await apply()).restoredParents,1);
+  assert.equal(readFileSync(file,'utf8'),jsonl([...live,direct]));
+  for (const changed of [{...direct,message:{...direct.message,toolName:'wrong'}},
+    {...direct,message:{...direct.message,toolCallId:'wrong'}}]) {
+    writeFileSync(file,jsonl([header,first,changed]));
+    assert.deepEqual((await scan()).anomalies,[]);
+  }
+  const tail = states.map((s,i)=>({...s,customType:'codemode-store',parentId:i?s.parentId:reply.id}));
+  const mixed = [header,first,checkpoint,reply,...tail];
+  writeFileSync(file,jsonl(mixed));
+  const all = (await scan()).anomalies;
+  assert.ok(all.some(a=>a.kind==='broken-link'));
+  assert.ok(!all.some(a=>a.entry===2 && a.kind==='stale-custom'));
+  const batch = await (await fetch(base+'apply',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({path:file,keepTurns:0,entries:all})})).json();
+  assert.equal(batch.restoredParents,1,JSON.stringify(batch));
+  assert.equal(batch.removed,1);
+  assert.equal(batch.partial,false);
+  assert.ok(readFileSync(file,'utf8').includes(JSON.stringify(call)));
+  assert.ok(!(await scan()).anomalies.some(a=>a.kind==='broken-link'));
   console.log('PASS original interrupted parent restored; missing, foreign, cyclic and nonempty backups rejected');
 } finally {
   await server.close();

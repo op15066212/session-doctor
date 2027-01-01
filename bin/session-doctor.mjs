@@ -195,7 +195,10 @@ async function inspectSessionFile(path, revision) {
 
 async function verifiedRepairs(file, backupRoot, entries, candidates) {
 	const verified = [];
+	// An orphan checkpoint may be the only witness for restoring its parent.
+	const anchors = new Set(candidates.filter(a => a.kind === "broken-link").map(a => a.entry));
 	for (const a of candidates) {
+		if (anchors.has(a.entry) && a.kind === "stale-custom") continue;
 		if (a.kind !== "broken-link") { verified.push(a); continue; }
 		const proof = await originalParent(file, backupRoot, entries, a.entry);
 		if (proof) verified.push({ ...a, repairCandidateId: proof.id, why: "从同一会话备份原样恢复已核验的父条目" });
@@ -443,7 +446,8 @@ async function repairOne(body, sessionsRoot, backupRoot, json) {
 	const entriesIn = Array.isArray(body.entries) ? body.entries : [];
 	const aggKinds = new Set(entriesIn.filter((a) => a.aggregate).map((a) => a.kind));
 	const strict = await verifiedRepairs(target, backupRoot, entries, findAnomalies(entries, { keepTurns }));
-	const loose = findAnomalies(entries, { minBytes: 2048, keepTurns }).filter(a => a.kind !== "broken-link");
+	const loose = findAnomalies(entries, { minBytes: 2048, keepTurns })
+		.filter(a => FOLDABLE.includes(a.kind) || STRIPPABLE.includes(a.kind));
 	const expanded = strict.filter(a => aggKinds.has(a.kind));
 	const seen = new Set();
 	const currentAnomalies = [];
@@ -519,8 +523,8 @@ json(200, { ok: true, folded: 0, removed: 0, partial: false, note: "这一类已
 			if (restored.tool) restoredCalls++;
 			restoredParents += 1;
 		} else {
-			rl.skipped += 1;
-			(rl.skipReasons ??= []).push({ entry: pick.entry, kind: pick.kind, reason: "没有可核验的原父条目，未猜测接到其他分支" });
+			json(200, { ok: false, stale: true, reason: "原父条目或相关分支已变化，本文件未写入，请重新扫描" });
+			return;
 		}
 	}
 	rl.relinked += restoredParents;

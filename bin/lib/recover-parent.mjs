@@ -4,12 +4,16 @@ import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
 import { deadCallShell, sessionLines } from './session-fix.mjs';
 
-const MAX_BYTES = 512 * 1024 * 1024;
+const MAX_BYTES = 1024 * 1024 * 1024;
+
+const directResult = e => e?.type === 'message' && e.message?.role === 'toolResult';
+const checkpoint = e => e?.type === 'custom' && e.customType === 'codemode-store';
 
 // A checkpoint alone proves no call. Require one matching result on this branch.
 function confirmedCall(entries, index, hit) {
   const child = entries[index];
-  if (child.type !== 'custom' || child.customType !== 'codemode-store' ||
+  const direct = directResult(child);
+  if ((!direct && !checkpoint(child)) ||
       hit.message?.stopReason !== 'toolUse' || !deadCallShell(hit) ||
       hit.message.content.length !== 1 || entries[index-1]?.id !== hit.parentId) return false;
   const call = hit.message.content[0];
@@ -19,18 +23,18 @@ function confirmedCall(entries, index, hit) {
     const m = e?.message;
     if (Array.isArray(m?.content) && m.content.some(b=>b?.type === 'toolCall' && b.id === call.id)) return false;
     if (m?.role !== 'toolResult' || m.toolCallId !== call.id) continue;
-    if (result || e.type !== 'message' || m.toolName !== call.name || e.parentId !== child.id ||
+    if (result || e.type !== 'message' || m.toolName !== call.name || e.parentId !== (direct ? hit.id : child.id) ||
         !(Date.parse(e.timestamp) >= Date.parse(child.timestamp))) return false;
     result = e;
   }
-  return !!result && entries[index+1] === result;
+  return !!result && entries[direct ? index : index+1] === result;
 }
 
 export async function originalParent(file, backupRoot, entries, index) {
   const child = entries[index];
   const header = entries[0];
-  const supported = (child?.type === 'message' && child.message?.role === 'user') ||
-    (child?.type === 'custom' && ['goal-state','codemode-store'].includes(child.customType));
+  const supported = directResult(child) || checkpoint(child) || (child?.type === 'message' && child.message?.role === 'user') ||
+    (child?.type === 'custom' && child.customType === 'goal-state');
   if (header?.type !== 'session' || !header.id || !supported ||
       typeof child.id !== 'string' || !child.id ||
       typeof child.parentId !== 'string' || !child.parentId) return null;
@@ -60,14 +64,14 @@ export async function originalParent(file, backupRoot, entries, index) {
       });
   } catch { return null; }
 
-  let recovered, used = 0;
-  for (const dir of dirs.slice(0, 30)) {
+  let recovered, used = 0, files = 0;
+  for (const dir of dirs) {
     const candidate = join(backupRoot, dir, basename(file));
     let s;
     try { s = lstatSync(candidate); } catch { continue; }
     if (!s.isFile() || s.isSymbolicLink()) continue;
     used += s.size;
-    if (used > MAX_BYTES) return null;
+    if (++files > 30 || used > MAX_BYTES) throw new Error('备份核验超出预算，未完成扫描');
     let first = true, hit, prev, found = false;
     try {
       for await (const line of sessionLines(candidate, s.size)) {
@@ -88,7 +92,7 @@ export async function originalParent(file, backupRoot, entries, index) {
     const m = hit.message;
     const ancestor = ids.get(hit.parentId);
     const tool = confirmedCall(entries, index, hit);
-    const empty = child.customType !== 'codemode-store' && ['aborted','error'].includes(m?.stopReason) && Array.isArray(m.content) && !m.content.length;
+    const empty = !directResult(child) && !checkpoint(child) && ['aborted','error'].includes(m?.stopReason) && Array.isArray(m.content) && !m.content.length;
     if (hit.type !== 'message' || m?.role !== 'assistant' ||
         (!empty && !tool) ||
         ['content', 'text', 'role'].some(k => k in hit) || 'text' in m ||
